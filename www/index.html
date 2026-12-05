@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>spa-icy</title>
+  <style>
+    :root {
+      --ink: #1a1410;
+      --paper: #f3ebe1;
+      --laser: #ff2a4a;
+      --moss: #2f6b4f;
+      --panel: rgba(255, 248, 240, 0.72);
+      --line: rgba(26, 20, 16, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, #ffd7a8 0%, transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, #c8e7d4 0%, transparent 50%),
+        linear-gradient(165deg, #f7f1ea, #e7ddd2);
+      padding: 1.25rem;
+    }
+    .wrap {
+      width: min(42rem, 100%);
+      margin: 0 auto;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 1rem;
+    }
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: clamp(1.8rem, 5vw, 2.4rem);
+      letter-spacing: -0.04em;
+    }
+    .tag {
+      margin: 0;
+      opacity: 0.72;
+    }
+    .status {
+      display: inline-block;
+      margin-top: 0.85rem;
+      padding: 0.35rem 0.8rem;
+      border-radius: 999px;
+      background: #fff8;
+      border: 1px solid #0002;
+      font-size: 0.95rem;
+    }
+    .status.on { color: var(--moss); }
+    .status.off { color: #7a3b2e; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 1.2rem;
+      padding: 0.9rem;
+      backdrop-filter: blur(8px);
+      margin-bottom: 0.9rem;
+    }
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 0.9rem;
+      background: linear-gradient(180deg, #d9ece3, #f6efe6 55%, #e7dccf);
+    }
+    .meters {
+      display: grid;
+      gap: 0.75rem;
+      grid-template-columns: 1fr;
+    }
+    @media (min-width: 640px) {
+      .meters { grid-template-columns: 1fr 1fr 0.85fr; }
+    }
+    .meter h2 {
+      margin: 0 0 0.45rem;
+      font-size: 0.78rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      opacity: 0.65;
+    }
+    .readout {
+      font-variant-numeric: tabular-nums;
+      font-size: 0.95rem;
+      margin-bottom: 0.55rem;
+      line-height: 1.45;
+    }
+    .bar {
+      height: 0.7rem;
+      border-radius: 999px;
+      background: #0001;
+      overflow: hidden;
+    }
+    .bar > span {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: var(--ink);
+      transition: width 80ms linear;
+    }
+    .bar.laser > span { background: var(--laser); }
+    .bar.tilt > span { background: var(--moss); }
+    .wave {
+      width: 100%;
+      height: 42px;
+      display: block;
+      margin-top: 0.45rem;
+    }
+    .row {
+      display: grid;
+      gap: 0.75rem;
+      grid-template-columns: 1fr 1fr;
+    }
+    button {
+      appearance: none;
+      border: 0;
+      border-radius: 1rem;
+      padding: 1rem 1.1rem;
+      font-size: 1.05rem;
+      font-weight: 650;
+      cursor: pointer;
+      color: white;
+      background: var(--ink);
+      width: 100%;
+    }
+    button.start { background: var(--moss); }
+    button.stop { background: var(--laser); }
+    button.laser { grid-column: 1 / -1; background: #3a2f28; }
+    .live {
+      text-align: center;
+      font-size: 0.8rem;
+      opacity: 0.6;
+      margin-top: 0.75rem;
+    }
+    .live.bad { color: #7a3b2e; opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>spa-icy</h1>
+      <p class="tag">pan · tilt · laser for spicy kitties</p>
+      <div id="status" class="status off">idle</div>
+    </header>
+
+    <section class="panel">
+      <canvas id="stage" width="840" height="480" aria-label="pan tilt laser visualization"></canvas>
+    </section>
+
+    <section class="panel meters">
+      <div class="meter">
+        <h2>Pan PWM</h2>
+        <div class="readout" id="panText">—</div>
+        <div class="bar"><span id="panBar"></span></div>
+        <canvas class="wave" id="panWave" width="320" height="42"></canvas>
+      </div>
+      <div class="meter">
+        <h2>Tilt PWM</h2>
+        <div class="readout" id="tiltText">—</div>
+        <div class="bar tilt"><span id="tiltBar"></span></div>
+        <canvas class="wave" id="tiltWave" width="320" height="42"></canvas>
+      </div>
+      <div class="meter">
+        <h2>Laser GPIO</h2>
+        <div class="readout" id="laserText">—</div>
+        <div class="bar laser"><span id="laserBar"></span></div>
+        <canvas class="wave" id="laserWave" width="320" height="42"></canvas>
+      </div>
+    </section>
+
+    <div class="row">
+      <button class="start" type="button" data-action="/start">Start</button>
+      <button class="stop" type="button" data-action="/stop">Stop</button>
+      <button class="laser" type="button" data-action="/laser">Toggle laser</button>
+    </div>
+    <div id="live" class="live">waiting for /api/status…</div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const liveEl = document.getElementById("live");
+    const stage = document.getElementById("stage");
+    const sctx = stage.getContext("2d");
+
+    const panBar = document.getElementById("panBar");
+    const tiltBar = document.getElementById("tiltBar");
+    const laserBar = document.getElementById("laserBar");
+    const panText = document.getElementById("panText");
+    const tiltText = document.getElementById("tiltText");
+    const laserText = document.getElementById("laserText");
+    const panWave = document.getElementById("panWave");
+    const tiltWave = document.getElementById("tiltWave");
+    const laserWave = document.getElementById("laserWave");
+
+    let last = null;
+    let pollMs = 120;
+
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function drawPwmWave(canvas, pulseUs, periodUs, color, high) {
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = "rgba(26,20,16,0.15)";
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.7);
+      ctx.lineTo(w, h * 0.7);
+      ctx.stroke();
+
+      const cycles = 2;
+      const periodPx = w / cycles;
+      const duty = clamp(pulseUs / periodUs, 0.02, 0.98);
+      const highY = h * 0.22;
+      const lowY = h * 0.78;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let c = 0; c < cycles; c++) {
+        const x0 = c * periodPx;
+        const x1 = x0 + periodPx * duty;
+        const x2 = x0 + periodPx;
+        const yHigh = high ? highY : lowY;
+        const yLow = high ? lowY : highY;
+        if (c === 0) ctx.moveTo(x0, yLow);
+        else ctx.lineTo(x0, yLow);
+        ctx.lineTo(x0, yHigh);
+        ctx.lineTo(x1, yHigh);
+        ctx.lineTo(x1, yLow);
+        ctx.lineTo(x2, yLow);
+      }
+      ctx.stroke();
+    }
+
+    function projectSpot(pan, tilt) {
+      const panMin = pan.min_deg, panMax = pan.max_deg;
+      const tiltMin = tilt.min_deg, tiltMax = tilt.max_deg;
+      const panN = (pan.deg - panMin) / (panMax - panMin || 1);
+      const tiltN = (tilt.deg - tiltMin) / (tiltMax - tiltMin || 1);
+      // Map to floor plane in front of the turret.
+      const x = 0.12 + panN * 0.76;
+      const y = 0.22 + (1 - tiltN) * 0.52;
+      return { x, y };
+    }
+
+    function drawStage(data) {
+      const w = stage.width, h = stage.height;
+      sctx.clearRect(0, 0, w, h);
+
+      // Floor
+      sctx.fillStyle = "rgba(255,255,255,0.28)";
+      sctx.strokeStyle = "rgba(26,20,16,0.12)";
+      sctx.lineWidth = 2;
+      sctx.beginPath();
+      sctx.moveTo(w * 0.08, h * 0.78);
+      sctx.lineTo(w * 0.92, h * 0.78);
+      sctx.lineTo(w * 0.78, h * 0.18);
+      sctx.lineTo(w * 0.22, h * 0.18);
+      sctx.closePath();
+      sctx.fill();
+      sctx.stroke();
+
+      // Grid
+      sctx.strokeStyle = "rgba(26,20,16,0.06)";
+      for (let i = 1; i < 6; i++) {
+        const t = i / 6;
+        sctx.beginPath();
+        sctx.moveTo(w * (0.08 + t * 0.84), h * 0.78);
+        sctx.lineTo(w * (0.22 + t * 0.56), h * 0.18);
+        sctx.stroke();
+      }
+
+      const baseX = w * 0.5;
+      const baseY = h * 0.86;
+      const pan = data.pan;
+      const tilt = data.tilt;
+      const laser = data.laser;
+      const spot = projectSpot(pan, tilt);
+      const spotX = w * spot.x;
+      const spotY = h * spot.y;
+
+      // Turret base
+      sctx.fillStyle = "#2a221c";
+      sctx.beginPath();
+      sctx.ellipse(baseX, baseY, 54, 18, 0, 0, Math.PI * 2);
+      sctx.fill();
+
+      // Pan arm angle: 0° left-ish to 180° right-ish, center forward
+      const panRad = ((pan.deg - 90) * Math.PI) / 180;
+      const armLen = 70;
+      const jointX = baseX + Math.sin(panRad) * 18;
+      const jointY = baseY - 28;
+      const headX = jointX + Math.sin(panRad) * armLen;
+      const headY = jointY - Math.cos(panRad) * 18 - (tilt.deg - 90) * 0.35;
+
+      sctx.strokeStyle = "#1a1410";
+      sctx.lineWidth = 8;
+      sctx.lineCap = "round";
+      sctx.beginPath();
+      sctx.moveTo(baseX, baseY - 8);
+      sctx.lineTo(jointX, jointY);
+      sctx.lineTo(headX, headY);
+      sctx.stroke();
+
+      // Head / laser emitter
+      sctx.fillStyle = laser.on ? "#ff2a4a" : "#4a3f37";
+      sctx.beginPath();
+      sctx.arc(headX, headY, 10, 0, Math.PI * 2);
+      sctx.fill();
+
+      if (laser.on) {
+        const grad = sctx.createLinearGradient(headX, headY, spotX, spotY);
+        grad.addColorStop(0, "rgba(255,42,74,0.85)");
+        grad.addColorStop(1, "rgba(255,42,74,0.05)");
+        sctx.strokeStyle = grad;
+        sctx.lineWidth = 2;
+        sctx.beginPath();
+        sctx.moveTo(headX, headY);
+        sctx.lineTo(spotX, spotY);
+        sctx.stroke();
+
+        sctx.fillStyle = "rgba(255,42,74,0.9)";
+        sctx.shadowColor = "#ff2a4a";
+        sctx.shadowBlur = 18;
+        sctx.beginPath();
+        sctx.arc(spotX, spotY, 7, 0, Math.PI * 2);
+        sctx.fill();
+        sctx.shadowBlur = 0;
+      }
+
+      // Labels
+      sctx.fillStyle = "rgba(26,20,16,0.55)";
+      sctx.font = "16px Segoe UI, system-ui, sans-serif";
+      sctx.fillText("floor view", w * 0.08, h * 0.12);
+      sctx.fillText(
+        "pan " + pan.deg.toFixed(1) + "°   tilt " + tilt.deg.toFixed(1) + "°",
+        w * 0.08,
+        h * 0.96
+      );
+    }
+
+    function render(data) {
+      last = data;
+      statusEl.className = "status " + (data.running ? "on" : "off");
+      statusEl.textContent = data.running ? "chasing" : "idle";
+
+      const pan = data.pan;
+      const tilt = data.tilt;
+      const laser = data.laser;
+      const period = 1000000 / (pan.freq_hz || 50);
+
+      panText.innerHTML =
+        "GP" + pan.pin + "<br>" +
+        pan.deg.toFixed(1) + "° · " + pan.pulse_us + " µs<br>" +
+        "duty " + (pan.duty * 100).toFixed(2) + "% @ " + pan.freq_hz + " Hz";
+      tiltText.innerHTML =
+        "GP" + tilt.pin + "<br>" +
+        tilt.deg.toFixed(1) + "° · " + tilt.pulse_us + " µs<br>" +
+        "duty " + (tilt.duty * 100).toFixed(2) + "% @ " + tilt.freq_hz + " Hz";
+      laserText.innerHTML =
+        "GP" + laser.pin + "<br>" +
+        (laser.on ? "ON" : "OFF") + " · GPIO " + laser.gpio +
+        "<br>active-" + (laser.active_high ? "high" : "low");
+
+      const panPct = ((pan.pulse_us - 500) / 2000) * 100;
+      const tiltPct = ((tilt.pulse_us - 500) / 2000) * 100;
+      panBar.style.width = clamp(panPct, 0, 100) + "%";
+      tiltBar.style.width = clamp(tiltPct, 0, 100) + "%";
+      laserBar.style.width = laser.gpio ? "100%" : "8%";
+
+      drawPwmWave(panWave, pan.pulse_us, period, "#1a1410", true);
+      drawPwmWave(tiltWave, tilt.pulse_us, period, "#2f6b4f", true);
+      drawPwmWave(laserWave, laser.gpio ? period * 0.92 : period * 0.08, period, "#ff2a4a", true);
+      drawStage(data);
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch("/api/status", { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        render(data);
+        liveEl.className = "live";
+        liveEl.textContent = "live · polling " + pollMs + " ms · PWM + GPIO";
+      } catch (err) {
+        liveEl.className = "live bad";
+        liveEl.textContent = "status unavailable (" + err.message + ")";
+      } finally {
+        setTimeout(poll, pollMs);
+      }
+    }
+
+    document.querySelectorAll("[data-action]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await fetch(btn.getAttribute("data-action"), { method: "POST", cache: "no-store" });
+        } catch (_) {}
+      });
+    });
+
+    poll();
+  </script>
+</body>
+</html>
