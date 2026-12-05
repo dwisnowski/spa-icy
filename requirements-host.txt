@@ -1,0 +1,2 @@
+# Host-only tools for deploying to the Pico (installed into .venv via `make deps`)
+mpremote>=1.22.0

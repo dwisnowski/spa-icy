@@ -24,7 +24,8 @@ PAUSE_MIN_MS = 200
 PAUSE_MAX_MS = 1200
 LASER_OFF_CHANCE = 8    # 1-in-N chance to pause with laser off
 
-# Wi-Fi (leave WIFI_SSID empty to skip networking and auto-play)
+# Wi-Fi — set credentials in `.env` on your computer, then `make deploy`.
+# (Deploy writes gitignored `secrets.py` on the Pico.) Leave SSID empty to skip Wi-Fi.
 WIFI_SSID = ""
 WIFI_PASSWORD = ""
 WIFI_HOSTNAME = "spa-icy"
@@ -32,3 +33,16 @@ HTTP_PORT = 80
 
 # Start chasing as soon as the board boots (web UI can still stop/start)
 AUTO_START = True
+
+try:
+    import secrets as _secrets
+except ImportError:
+    _secrets = None
+
+if _secrets:
+    if getattr(_secrets, "WIFI_SSID", None):
+        WIFI_SSID = _secrets.WIFI_SSID
+    if getattr(_secrets, "WIFI_PASSWORD", None):
+        WIFI_PASSWORD = _secrets.WIFI_PASSWORD
+    if getattr(_secrets, "WIFI_HOSTNAME", None):
+        WIFI_HOSTNAME = _secrets.WIFI_HOSTNAME

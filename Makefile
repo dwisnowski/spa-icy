@@ -1,7 +1,6 @@
 # spa-icy — MicroPython deploy helpers for Raspberry Pi Pico 2 W
 #
-# Works on Windows and macOS hosts. Heavy lifting is in tools/pico_host.py
-# so Make only needs a working Python 3 interpreter.
+# Works on Windows and macOS hosts. Host Python deps live in .venv (make deps).
 #
 #   make deps
 #   make deploy
@@ -11,16 +10,24 @@
 ifeq ($(OS),Windows_NT)
   DETECTED_OS := windows
   PYTHON ?= python
+  VENV_PY := .venv/Scripts/python.exe
 else
   DETECTED_OS := $(shell uname -s 2>/dev/null || echo unix)
   PYTHON ?= python3
+  VENV_PY := .venv/bin/python
 endif
 
-# Allow `py -3` on Windows if desired: make PYTHON="py -3" deploy
-HOST := $(PYTHON) tools/pico_host.py
+ifneq ($(wildcard $(VENV_PY)),)
+  HOST_PY := $(VENV_PY)
+else
+  HOST_PY := $(PYTHON)
+endif
+
+# Bootstrap with system Python until .venv exists; then use the venv interpreter.
+HOST := $(HOST_PY) tools/pico_host.py
 export PORT ?= auto
 
-.PHONY: help info deps check devices deploy run reset bootloader repl ls preview clean
+.PHONY: help info deps clean-venv check devices deploy run reset bootloader repl ls preview clean
 
 help:
 	$(HOST) help
@@ -29,7 +36,10 @@ info:
 	$(HOST) info
 
 deps:
-	$(HOST) deps
+	$(PYTHON) tools/pico_host.py deps
+
+clean-venv:
+	$(HOST) clean-venv
 
 check:
 	$(HOST) check

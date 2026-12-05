@@ -14,17 +14,9 @@ Two sub-micro servos (E-flite EFLRS75 / Hitec HS-55 class) aim a laser while the
 | 5 V supply for servos | **Do not** power servos from the Pico 3V3 pin |
 | Common ground | Pico GND ↔ servo supply GND |
 
-### Default wiring
+**Wiring:** step-by-step diagrams, pin map, laser transistor circuit, and troubleshooting → **[docs/wiring.md](docs/wiring.md)**.
 
-| Signal | Pico pin |
-|--------|----------|
-| Pan servo PWM | **GP0** |
-| Tilt servo PWM | **GP1** |
-| Laser enable | **GP2** |
-| Servo power | External **5 V** |
-| All grounds | Tied together |
-
-Servo signal wires go to the Pico; servo red wires go to the 5 V pack/adapter. Laser: GPIO → resistor → NPN/MOSFET base/gate → laser low-side switch (keep any current-limiting already in the module/pen).
+Quick pin map: **GP0** pan PWM · **GP1** tilt PWM · **GP2** laser enable · servos on external **5 V** with shared **GND**.
 
 **Safety:** never aim at eyes (yours or the cats). End play with a real toy/treat so the chase resolves.
 
@@ -41,8 +33,8 @@ Host coding works from **Windows or macOS**. The Makefile calls `tools/pico_host
 | Serial port | `COM5`, etc. | `/dev/cu.usbmodem…` |
 
 1. Flash **MicroPython for Pico 2 W** from [micropython.org/download](https://micropython.org/download/) (RP2350 / Pico 2 W build).
-2. From the repo root: `make deps`
-3. Edit `config.py` (Wi‑Fi + angle limits), plug in the Pico, then:
+2. From the repo root: `make deps` — creates a **project-local `.venv`** and installs `mpremote` there only (won’t touch your other Python projects).
+3. Copy [`.env.example`](.env.example) to **`.env`** and set your **2.4 GHz** Wi‑Fi SSID and password (`.env` is not committed). Tweak motion limits in `config.py` if needed, plug in the Pico, then:
 
 ```bash
 make info
@@ -57,12 +49,16 @@ make repl
 make preview         # local UI with simulated realtime PWM/GPIO
 ```
 
-No Make? Same thing via Python:
+No Make? Bootstrap the venv once, then use it:
 
 ```bash
-python tools/pico_host.py deploy           # Windows
-python3 tools/pico_host.py deploy          # macOS
+python tools/pico_host.py deps             # Windows — creates .venv
+python3 tools/pico_host.py deps            # macOS
+.venv/Scripts/python tools/pico_host.py deploy    # Windows
+.venv/bin/python tools/pico_host.py deploy      # macOS
 ```
+
+To drop the venv: `make clean-venv`
 
 Or copy the `.py` files with Thonny if you prefer a GUI.
 
@@ -75,6 +71,19 @@ Or copy the `.py` files with Thonny if you prefer a GUI.
 - **Stop** — laser off, servos center
 - **Toggle laser** — on/off without stopping the run state
 
+### Wi‑Fi credentials
+
+| File | Role |
+|------|------|
+| `.env` | On your PC/Mac only — **gitignored** — `WIFI_SSID`, `WIFI_PASSWORD` |
+| `secrets.py` | Generated on deploy, copied to the Pico — **gitignored** on the host |
+| `config.py` | Pins, motion, hostname; imports `secrets` on the board when present |
+
+```bash
+cp .env.example .env   # then edit .env
+make deploy
+```
+
 ### Useful `config.py` knobs
 
 - `STEP_DEG` / `STEP_DELAY_MS` — how snappy the roam feels  
@@ -85,7 +94,9 @@ Or copy the `.py` files with Thonny if you prefer a GUI.
 ## Project layout
 
 ```
+docs/               wiring guide (markdown)
 Makefile            Windows/macOS targets
+requirements-host.txt  mpremote pin for .venv
 tools/pico_host.py  deploy + local preview server
 www/index.html      phone UI + realtime PWM/GPIO viz
 config.py           pins, limits, Wi-Fi

@@ -24,7 +24,7 @@ def main():
         toy.set_wait_hook(server.poll)
         print("Open http://%s/" % ip)
     else:
-        print("No Wi-Fi — set WIFI_SSID in config.py for the phone UI.")
+        print("No Wi-Fi — set WIFI_SSID in .env and run make deploy.")
 
     if config.AUTO_START:
         toy.start()
