@@ -20,7 +20,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SRC = [
+SRC_DIR = ROOT / "src"
+SRC_NAMES = [
     "config.py",
     "servo.py",
     "laser.py",
@@ -29,10 +30,10 @@ SRC = [
     "web.py",
     "main.py",
 ]
-WWW_INDEX = ROOT / "www" / "index.html"
+WWW_INDEX = SRC_DIR / "www" / "index.html"
 ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
-SECRETS_PY = ROOT / "secrets.py"
+SECRETS_PY = SRC_DIR / "secrets.py"
 PREVIEW_PORT = int(os.environ.get("PREVIEW_PORT", "8765"))
 VENV_DIR = ROOT / ".venv"
 REQUIREMENTS_HOST = ROOT / "requirements-host.txt"
@@ -138,14 +139,18 @@ def cmd_deps(_: argparse.Namespace) -> None:
     print(f"Host tools installed in {VENV_DIR} (isolated from system Python).")
 
 
+def _firmware_sources() -> list[str]:
+    return [str(SRC_DIR / name) for name in SRC_NAMES]
+
+
 def cmd_check(_: argparse.Namespace) -> None:
-    missing = [name for name in SRC if not (ROOT / name).is_file()]
+    missing = [name for name in SRC_NAMES if not (SRC_DIR / name).is_file()]
     if not WWW_INDEX.is_file():
-        missing.append("www/index.html")
+        missing.append("src/www/index.html")
     if missing:
         print("Missing source files:", ", ".join(missing), file=sys.stderr)
         raise SystemExit(1)
-    _run([_python(), "-m", "py_compile", *SRC])
+    _run([_python(), "-m", "py_compile", *_firmware_sources()])
     print("Syntax OK.")
 
 
@@ -160,11 +165,11 @@ def _connect_prefix() -> list[str]:
 def cmd_deploy(_: argparse.Namespace) -> None:
     cmd_check(_)
     _write_secrets_from_env()
-    deploy_files = [*SRC, "secrets.py"]
+    deploy_files = [*_firmware_sources(), str(SECRETS_PY)]
     _run(_connect_prefix() + ["cp", *deploy_files, ":"])
     # Ensure www/ exists on device, then copy the UI.
     _run(_connect_prefix() + ["fs", "mkdir", ":www"], check=False)
-    _run(_connect_prefix() + ["cp", "www/index.html", ":www/index.html"])
+    _run(_connect_prefix() + ["cp", str(WWW_INDEX), ":www/index.html"])
     _run(_connect_prefix() + ["reset"])
     print(f"Deployed to Pico (PORT={_port()}).")
 

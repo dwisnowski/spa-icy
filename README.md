@@ -34,7 +34,7 @@ Host coding works from **Windows or macOS**. The Makefile calls `tools/pico_host
 
 1. Flash **MicroPython for Pico 2 W** from [micropython.org/download](https://micropython.org/download/) (RP2350 / Pico 2 W build).
 2. From the repo root: `make deps` — creates a **project-local `.venv`** and installs `mpremote` there only (won’t touch your other Python projects).
-3. Copy [`.env.example`](.env.example) to **`.env`** and set your **2.4 GHz** Wi‑Fi SSID and password (`.env` is not committed). Tweak motion limits in `config.py` if needed, plug in the Pico, then:
+3. Copy [`.env.example`](.env.example) to **`.env`** and set your **2.4 GHz** Wi‑Fi SSID and password (`.env` is not committed). Tweak motion limits in `src/config.py` if needed, plug in the Pico, then:
 
 ```bash
 make info
@@ -60,7 +60,7 @@ python3 tools/pico_host.py deps            # macOS
 
 To drop the venv: `make clean-venv`
 
-Or copy the `.py` files with Thonny if you prefer a GUI.
+Or copy everything under `src/` (plus generated `secrets.py`) with Thonny if you prefer a GUI.
 
 4. After reset, it starts chasing if `AUTO_START = True`.
 5. On your LAN, open `http://<pico-ip>/` (the REPL also prints the IP).
@@ -77,14 +77,14 @@ Or copy the `.py` files with Thonny if you prefer a GUI.
 |------|------|
 | `.env` | On your PC/Mac only — **gitignored** — `WIFI_SSID`, `WIFI_PASSWORD` |
 | `secrets.py` | Generated on deploy, copied to the Pico — **gitignored** on the host |
-| `config.py` | Pins, motion, hostname; imports `secrets` on the board when present |
+| `src/config.py` | Pins, motion, hostname; imports `secrets` on the board when present |
 
 ```bash
 cp .env.example .env   # then edit .env
 make deploy
 ```
 
-### Useful `config.py` knobs
+### Useful `src/config.py` knobs
 
 - `STEP_DEG` / `STEP_DELAY_MS` — how snappy the roam feels  
 - `PAUSE_MIN_MS` / `PAUSE_MAX_MS` — dwell between moves  
@@ -94,18 +94,16 @@ make deploy
 ## Project layout
 
 ```
-docs/               wiring guide (markdown)
-Makefile            Windows/macOS targets
+docs/                  wiring guide (markdown)
+src/                   MicroPython firmware (deployed to Pico root)
+  config.py            pins, limits, Wi-Fi + secrets import
+  main.py              boot / loop
+  servo.py / laser.py  hardware helpers
+  toy.py / wifi.py / web.py
+  www/index.html       phone UI + realtime PWM/GPIO viz
+tools/pico_host.py     deploy + local preview server
+Makefile               Windows/macOS targets
 requirements-host.txt  mpremote pin for .venv
-tools/pico_host.py  deploy + local preview server
-www/index.html      phone UI + realtime PWM/GPIO viz
-config.py           pins, limits, Wi-Fi
-servo.py            PWM servo helper
-laser.py            GPIO laser helper
-toy.py              random roam + easing
-wifi.py             STA join
-web.py              HTTP UI + /api/status
-main.py             boot / loop
 ```
 
 ## License

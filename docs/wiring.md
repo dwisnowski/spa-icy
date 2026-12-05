@@ -1,6 +1,6 @@
 # Wiring guide — Pico 2 W, servos, and laser
 
-This guide matches the default pins in [`config.py`](../config.py). Use it for **E-flite EFLRS75**, **Hitec HS-55**, or similar 7.5–9 g sub-micro servos on a pan-tilt bracket.
+This guide matches the default pins in [`src/config.py`](../src/config.py). Use it for **E-flite EFLRS75**, **Hitec HS-55**, or similar 7.5–9 g sub-micro servos on a pan-tilt bracket.
 
 ## What you need
 
@@ -19,7 +19,7 @@ This guide matches the default pins in [`config.py`](../config.py). Use it for *
 
 ## Pin map (defaults)
 
-| Function | Pico pin | `config.py` |
+| Function | Pico pin | `src/config.py` |
 |----------|----------|-------------|
 | Pan servo signal (PWM) | **GP0** | `PAN_PIN = 0` |
 | Tilt servo signal (PWM) | **GP1** | `TILT_PIN = 1` |
@@ -70,7 +70,7 @@ Avoid using **GPIO23–GPIO25** and **GPIO29** on Pico 2 W — they are tied to 
 | Brown / black | Ground | **GND** bus |
 | Yellow / white / orange (signal) | PWM command | **GP0** (pan) or **GP1** (tilt) |
 
-Servos expect ~50 Hz PWM with pulse widths about **500–2500 µs** (already set in `config.py`).
+Servos expect ~50 Hz PWM with pulse widths about **500–2500 µs** (already set in `src/config.py`).
 
 ### Mechanical roles
 
@@ -84,7 +84,7 @@ Mount the laser on the **tilt** horn so it moves with tilt. Route wires so they 
 1. Power servos from 5 V; common GND with Pico.
 2. Signal pan → **GP0**, tilt → **GP1**.
 3. Deploy firmware and watch motion, or use Thonny to send test PWM.
-4. Adjust `PAN_MIN_DEG` / `PAN_MAX_DEG` / `TILT_*` in `config.py` so software stops before mechanical hard limits.
+4. Adjust `PAN_MIN_DEG` / `PAN_MAX_DEG` / `TILT_*` in `src/config.py` so software stops before mechanical hard limits.
 
 ## Laser
 
@@ -131,7 +131,7 @@ GP2 ──[ 1 kΩ ]──┬── B (2N2222)
 1. **Solder or pin** headers on the Pico if needed; flash MicroPython.
 2. **Breadboard** pan servo: 5 V, GND, GP0 — confirm it moves.
 3. Add **tilt** servo on GP1.
-4. Mount servos on the printed pan-tilt bracket; recheck range with `config.py` limits.
+4. Mount servos on the printed pan-tilt bracket; recheck range with `src/config.py` limits.
 5. Add **laser + transistor** on GP2; test with the web **Toggle laser** before full auto chase.
 6. **Strain-relief** wires; keep USB and servo power leads where cats cannot chew them.
 
@@ -161,7 +161,7 @@ GP2 ──[ 1 kΩ ]──┬── B (2N2222)
 
 ## Custom wiring
 
-If you use different pins, edit **`config.py`** only:
+If you use different pins, edit **`src/config.py`** only:
 
 ```python
 PAN_PIN = 0
