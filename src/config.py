@@ -14,8 +14,8 @@ PCA9685_SDA_PIN = 4
 PCA9685_SCL_PIN = 5
 PCA9685_I2C_FREQ = 400_000
 PCA9685_I2C_ADDR = 0x40
-PAN_CHANNEL = 0
-TILT_CHANNEL = 1
+PAN_CHANNEL = 1
+TILT_CHANNEL = 2
 
 # Laser enable (always a Pico GPIO; switch with a transistor — see docs/wiring.md)
 LASER_PIN = 2

@@ -9,6 +9,7 @@ _LED0_ON_L = 0x06
 
 _MODE1_RESTART = 0x80
 _MODE1_SLEEP = 0x10
+_MODE1_AI = 0x20
 _MODE2_OUTDRV = 0x04
 
 
@@ -23,6 +24,7 @@ class PCA9685:
         self._write(_MODE2, _MODE2_OUTDRV)
         self._write(_MODE1, 0x00)
         self.set_pwm_freq(50)
+        self._write(_MODE1, self._read(_MODE1) | _MODE1_AI)
 
     def _read(self, reg):
         return self.i2c.readfrom_mem(self.address, reg, 1)[0]
@@ -44,7 +46,7 @@ class PCA9685:
         self._write(_PRESCALE, prescale)
         self._write(_MODE1, old)
         time.sleep_ms(5)
-        self._write(_MODE1, old | _MODE1_RESTART)
+        self._write(_MODE1, (old | _MODE1_RESTART | _MODE1_AI) & ~_MODE1_SLEEP)
         self._freq_hz = freq_hz
         self._period_us = int(1_000_000 / freq_hz)
 
@@ -53,8 +55,11 @@ class PCA9685:
         if channel < 0 or channel > 15:
             raise ValueError("channel")
         reg = _LED0_ON_L + 4 * channel
-        buf = bytes((on & 0xFF, (on >> 8) & 0xFF, off & 0xFF, (off >> 8) & 0xFF))
-        self.i2c.writeto_mem(self.address, reg, buf)
+        # One byte per register: MODE1.AI is not reliable for multi-byte writeto_mem on all ports.
+        self._write(reg, on & 0xFF)
+        self._write(reg + 1, (on >> 8) & 0x0F)
+        self._write(reg + 2, off & 0xFF)
+        self._write(reg + 3, (off >> 8) & 0x0F)
 
     def set_pulse_us(self, channel, pulse_us):
         pulse_us = max(0, min(int(pulse_us), self._period_us))
