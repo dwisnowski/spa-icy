@@ -5,18 +5,30 @@ import time
 
 import config
 from laser import Laser
-from servo import Servo
+from servo import create_servo
+
+
+def _pan_output():
+    if (config.SERVO_BACKEND or "gpio").lower() == "pca9685":
+        return config.PAN_CHANNEL
+    return config.PAN_PIN
+
+
+def _tilt_output():
+    if (config.SERVO_BACKEND or "gpio").lower() == "pca9685":
+        return config.TILT_CHANNEL
+    return config.TILT_PIN
 
 
 class CatToy:
     def __init__(self):
-        self.pan = Servo(
-            config.PAN_PIN,
+        self.pan = create_servo(
+            _pan_output(),
             min_deg=config.PAN_MIN_DEG,
             max_deg=config.PAN_MAX_DEG,
         )
-        self.tilt = Servo(
-            config.TILT_PIN,
+        self.tilt = create_servo(
+            _tilt_output(),
             min_deg=config.TILT_MIN_DEG,
             max_deg=config.TILT_MAX_DEG,
         )
@@ -53,6 +65,7 @@ class CatToy:
         """Realtime pan/tilt PWM + laser GPIO snapshot for the web UI."""
         return {
             "running": self.running,
+            "servo_backend": (config.SERVO_BACKEND or "gpio").lower(),
             "pan": self.pan.status(),
             "tilt": self.tilt.status(),
             "laser": self.laser.status(),

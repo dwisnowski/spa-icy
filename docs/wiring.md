@@ -17,7 +17,18 @@ This guide matches the default pins in [`src/config.py`](../src/config.py). Use 
 
 **Pico power:** USB to the Pico is fine for logic. Servos need their own 5 V rail.
 
-## Pin map (defaults)
+## Choose a servo backend
+
+Set **`SERVO_BACKEND`** in [`src/config.py`](../src/config.py):
+
+| `SERVO_BACKEND` | Use when |
+|-----------------|----------|
+| `"gpio"` | Pan/tilt PWM wired directly to **GP0** / **GP1** (default bench setup in older docs). |
+| `"pca9685"` | Lonely Binary (or other) **PCA9685** 16-channel I2C driver — **current project default**. |
+
+Pan/tilt **channels** (`PAN_CHANNEL`, `TILT_CHANNEL`) or **GPIO pins** (`PAN_PIN`, `TILT_PIN`) are independent of the laser pin.
+
+## Pin map — direct GPIO servos (`SERVO_BACKEND = "gpio"`)
 
 | Function | Pico pin | `src/config.py` |
 |----------|----------|-------------|
@@ -25,6 +36,43 @@ This guide matches the default pins in [`src/config.py`](../src/config.py). Use 
 | Tilt servo signal (PWM) | **GP1** | `TILT_PIN = 1` |
 | Laser enable (GPIO) | **GP2** | `LASER_PIN = 2` |
 | Common ground | **GND** | Tie to servo supply GND |
+
+## Pin map — PCA9685 driver (`SERVO_BACKEND = "pca9685"`)
+
+| Function | Connect to | `src/config.py` |
+|----------|------------|-----------------|
+| I2C data | **GP4** → PCA9685 **SDA** | `PCA9685_SDA_PIN = 4` |
+| I2C clock | **GP5** → PCA9685 **SCL** | `PCA9685_SCL_PIN = 5` |
+| I2C logic power | **3V3** → PCA9685 **VCC** (logic, not motor rail) | |
+| Driver ground | **GND** → PCA9685 **GND** | |
+| Enable outputs | **GND** → PCA9685 **OE** | Tie low so PWM outputs are active |
+| Pan servo signal | PCA9685 **PWM0** (or your channel) | `PAN_CHANNEL = 0` |
+| Tilt servo signal | PCA9685 **PWM1** | `TILT_CHANNEL = 1` |
+| Servo +5 V | External supply → PCA9685 **V+** terminal | Servo reds to **V+** bus |
+| Laser enable | **GP2** → transistor (unchanged) | `LASER_PIN = 2` |
+| Pico 5 V (optional) | PCA9685 **V+** → Pico **VBUS** | See power section below |
+
+Default I2C address is **0x40** (`PCA9685_I2C_ADDR`). Some boards expose **A0–A5** jumpers to change it.
+
+```text
+  External 5V ──────► PCA9685 V+  ─── servo red (+) ×2
+                      │
+                      ├──► Pico VBUS (optional — power Pico from same 5V rail)
+  GND bus ◄───────────┴──► Pico GND, PCA9685 GND, servo black (−), PSU −
+
+  Pico 3V3 ───────────────► PCA9685 VCC (I2C logic)
+  Pico GP4 ───────────────► SDA
+  Pico GP5 ───────────────► SCL
+  Pico GND ───────────────► OE
+
+  Servo signal (pan)  ◄──── PWM0  (PAN_CHANNEL)
+  Servo signal (tilt) ◄──── PWM1  (TILT_CHANNEL)
+  Laser switch      ◄──── GP2
+```
+
+**Powering the Pico from the PCA9685 board:** Feed a solid **5 V** (≥ **2 A** recommended: Pico 2 W Wi‑Fi + two micro servos) into the driver **V+** / **GND** terminals. Connect **V+** to Pico pin **VBUS** (pin 39) and share **GND**. You can omit USB once this works, or keep USB for serial only if your supply back-feeds VBUS safely — **do not** plug USB from a PC and **VBUS** from another 5 V supply at the same time unless you know they are the same rail.
+
+Servo **red** and **black** still go to the driver’s **V+** / **GND** screw terminals; only the **yellow/white signal** wire goes to the labeled **PWM** pin for each channel.
 
 GPIO numbers are the silkscreen labels on the Pico edge (`GP0`, `GP1`, …).
 
@@ -161,15 +209,28 @@ GP2 ──[ 1 kΩ ]──┬── B (2N2222)
 
 ## Custom wiring
 
-If you use different pins, edit **`src/config.py`** only:
+Edit **`src/config.py`** and redeploy with `make deploy`.
+
+**GPIO servos:**
 
 ```python
+SERVO_BACKEND = "gpio"
 PAN_PIN = 0
 TILT_PIN = 1
 LASER_PIN = 2
 ```
 
-Redeploy with `make deploy`.
+**PCA9685 (example: pan on channel 2, tilt on channel 3):**
+
+```python
+SERVO_BACKEND = "pca9685"
+PAN_CHANNEL = 2
+TILT_CHANNEL = 3
+PCA9685_SDA_PIN = 4
+PCA9685_SCL_PIN = 5
+PCA9685_I2C_ADDR = 0x40
+LASER_PIN = 2
+```
 
 ## Related docs
 

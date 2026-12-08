@@ -25,6 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
 SRC_NAMES = [
     "config.py",
+    "pca9685.py",
     "servo.py",
     "laser.py",
     "toy.py",
@@ -359,6 +360,7 @@ def cmd_diagnose(_: argparse.Namespace) -> None:
 import config
 import network
 print("--- spa-icy diagnose ---")
+print("servo backend:", config.SERVO_BACKEND)
 print("ssid configured:", bool(config.WIFI_SSID))
 print("hostname:", config.WIFI_HOSTNAME)
 w = network.WLAN(network.STA_IF)

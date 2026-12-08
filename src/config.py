@@ -1,8 +1,23 @@
 # spa-icy — pin map and motion limits for Raspberry Pi Pico 2 W
 
-# PWM / GPIO pins (change if your wiring differs)
+# Servo output backend: "gpio" (Pico PWM) or "pca9685" (I2C driver board).
+SERVO_BACKEND = "pca9685"
+
+# --- GPIO backend (SERVO_BACKEND = "gpio") ---
 PAN_PIN = 0
 TILT_PIN = 1
+
+# --- PCA9685 backend (SERVO_BACKEND = "pca9685") ---
+# I2C0 on GP4/GP5 is the usual choice (leaves GP0–GP2 free for laser / extras).
+PCA9685_I2C_ID = 0
+PCA9685_SDA_PIN = 4
+PCA9685_SCL_PIN = 5
+PCA9685_I2C_FREQ = 400_000
+PCA9685_I2C_ADDR = 0x40
+PAN_CHANNEL = 0
+TILT_CHANNEL = 1
+
+# Laser enable (always a Pico GPIO; switch with a transistor — see docs/wiring.md)
 LASER_PIN = 2
 
 # Hobby-servo timing (E-flite EFLRS75 / Hitec HS-55 class)
@@ -18,20 +33,18 @@ TILT_MIN_DEG = 40
 TILT_MAX_DEG = 140
 
 # Motion feel
-STEP_DEG = 2.0          # degrees per ease step
-STEP_DELAY_MS = 20      # delay between ease steps
+STEP_DEG = 2.0
+STEP_DELAY_MS = 20
 PAUSE_MIN_MS = 200
 PAUSE_MAX_MS = 1200
-LASER_OFF_CHANCE = 8    # 1-in-N chance to pause with laser off
+LASER_OFF_CHANCE = 8
 
 # Wi-Fi — set credentials in `.env` on your computer, then `make deploy`.
-# (Deploy writes gitignored `secrets.py` on the Pico.) Leave SSID empty to skip Wi-Fi.
 WIFI_SSID = ""
 WIFI_PASSWORD = ""
 WIFI_HOSTNAME = "spa-icy"
 HTTP_PORT = 80
 
-# Start chasing as soon as the board boots (web UI can still stop/start)
 AUTO_START = True
 
 try:

@@ -353,12 +353,18 @@
       const laser = data.laser;
       const period = 1000000 / (pan.freq_hz || 50);
 
+      function axisLabel(axis) {
+        if (axis.label) return axis.label;
+        if (axis.driver === "pca9685") return "PWM" + (axis.channel != null ? axis.channel : axis.pin);
+        return "GP" + axis.pin;
+      }
+
       panText.innerHTML =
-        "GP" + pan.pin + "<br>" +
+        axisLabel(pan) + (pan.driver === "pca9685" && pan.i2c_addr != null ? " @ 0x" + pan.i2c_addr.toString(16) : "") + "<br>" +
         pan.deg.toFixed(1) + "° · " + pan.pulse_us + " µs<br>" +
         "duty " + (pan.duty * 100).toFixed(2) + "% @ " + pan.freq_hz + " Hz";
       tiltText.innerHTML =
-        "GP" + tilt.pin + "<br>" +
+        axisLabel(tilt) + (tilt.driver === "pca9685" && tilt.i2c_addr != null ? " @ 0x" + tilt.i2c_addr.toString(16) : "") + "<br>" +
         tilt.deg.toFixed(1) + "° · " + tilt.pulse_us + " µs<br>" +
         "duty " + (tilt.duty * 100).toFixed(2) + "% @ " + tilt.freq_hz + " Hz";
       laserText.innerHTML =

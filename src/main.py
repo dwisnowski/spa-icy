@@ -31,10 +31,24 @@ def _start_server(toy):
 def main():
     toy = CatToy()
     print("spa-icy ready")
-    print(
-        "pan GP%d  tilt GP%d  laser GP%d"
-        % (config.PAN_PIN, config.TILT_PIN, config.LASER_PIN)
-    )
+    backend = (config.SERVO_BACKEND or "gpio").lower()
+    if backend == "pca9685":
+        print(
+            "servos: PCA9685 @ 0x%02X I2C GP%d/GP%d  pan PWM%d  tilt PWM%d  laser GP%d"
+            % (
+                config.PCA9685_I2C_ADDR,
+                config.PCA9685_SDA_PIN,
+                config.PCA9685_SCL_PIN,
+                config.PAN_CHANNEL,
+                config.TILT_CHANNEL,
+                config.LASER_PIN,
+            )
+        )
+    else:
+        print(
+            "pan GP%d  tilt GP%d  laser GP%d"
+            % (config.PAN_PIN, config.TILT_PIN, config.LASER_PIN)
+        )
 
     server = None
     if config.WIFI_SSID:

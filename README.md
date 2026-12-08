@@ -12,11 +12,12 @@ Two sub-micro servos (E-flite EFLRS75 / Hitec HS-55 class) aim a laser while the
 | 2× EFLRS75 (or HS-55) | Pan + tilt |
 | Laser module / pointer LED | Prefer a low-power module; switch with a transistor |
 | 5 V supply for servos | **Do not** power servos from the Pico 3V3 pin |
+| Optional PCA9685 PWM driver | I2C on **GP4/GP5**; pan/tilt on driver channels (see config) |
 | Common ground | Pico GND ↔ servo supply GND |
 
-**Wiring:** step-by-step diagrams, pin map, laser transistor circuit, and troubleshooting → **[docs/wiring.md](docs/wiring.md)**.
+**Wiring:** step-by-step diagrams, GPIO vs PCA9685, laser transistor circuit, and troubleshooting → **[docs/wiring.md](docs/wiring.md)**.
 
-Quick pin map: **GP0** pan PWM · **GP1** tilt PWM · **GP2** laser enable · servos on external **5 V** with shared **GND**.
+Default config uses a **PCA9685** board: **`PAN_CHANNEL` / `TILT_CHANNEL`** on the driver, **GP2** laser, **GP4/5** I2C. Set `SERVO_BACKEND = "gpio"` for direct **GP0/GP1** servos.
 
 **Safety:** never aim at eyes (yours or the cats). End play with a real toy/treat so the chase resolves.
 
