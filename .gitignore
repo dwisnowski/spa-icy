@@ -8,3 +8,5 @@ Thonny*
 *.uf2
 .env
 secrets.py
+.firmware/
+.pico_ip

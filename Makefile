@@ -27,10 +27,25 @@ endif
 HOST := $(HOST_PY) tools/pico_host.py
 export PORT ?= auto
 
-.PHONY: help info deps clean-venv check devices deploy run reset bootloader repl ls preview clean
+.PHONY: help setup diagnose status firmware flash info deps clean-venv check devices deploy run reset bootloader repl ls preview clean
 
 help:
 	$(HOST) help
+
+setup:
+	$(HOST) setup
+
+diagnose:
+	$(HOST) diagnose
+
+status:
+	$(HOST) status
+
+firmware:
+	$(HOST) firmware
+
+flash:
+	$(HOST) flash
 
 info:
 	$(HOST) info

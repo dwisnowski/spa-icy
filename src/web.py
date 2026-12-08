@@ -28,7 +28,7 @@ class WebServer:
         self.toy = toy
         self.port = port
         self._sock = None
-        self._index = _load_index()
+        self._index = None
 
     def start(self):
         addr = socket.getaddrinfo("0.0.0.0", self.port)[0][-1]
@@ -71,6 +71,8 @@ class WebServer:
             elif path.startswith("/api/status"):
                 self._json(client, self.toy.status())
             else:
+                if self._index is None:
+                    self._index = _load_index()
                 self._html(client, self._index)
         except Exception as exc:
             print("HTTP error:", exc)

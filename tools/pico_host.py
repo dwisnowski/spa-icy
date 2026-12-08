@@ -16,6 +16,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -37,6 +39,17 @@ SECRETS_PY = SRC_DIR / "secrets.py"
 PREVIEW_PORT = int(os.environ.get("PREVIEW_PORT", "8765"))
 VENV_DIR = ROOT / ".venv"
 REQUIREMENTS_HOST = ROOT / "requirements-host.txt"
+FIRMWARE_DIR = ROOT / ".firmware"
+PICO_IP_CACHE = ROOT / ".pico_ip"
+DIAGNOSE_BOOT_WAIT_S = int(os.environ.get("DIAGNOSE_BOOT_WAIT_S", "12"))
+MICROPYTHON_UF2_URL = os.environ.get(
+    "MICROPYTHON_UF2_URL",
+    "https://micropython.org/download/RPI_PICO2_W/RPI_PICO2_W-latest.uf2",
+)
+MICROPYTHON_UF2_NAME = "RPI_PICO2_W-latest.uf2"
+MICROPYTHON_UF2_PATH = FIRMWARE_DIR / MICROPYTHON_UF2_NAME
+BOOTLOADER_WAIT_S = int(os.environ.get("BOOTLOADER_WAIT_S", "90"))
+RECONNECT_WAIT_S = int(os.environ.get("RECONNECT_WAIT_S", "45"))
 
 
 def _parse_dotenv(path: pathlib.Path) -> dict[str, str]:
@@ -156,6 +169,292 @@ def cmd_check(_: argparse.Namespace) -> None:
 
 def cmd_devices(_: argparse.Namespace) -> None:
     _run(_mpremote_cmd() + ["devs"], check=False)
+
+
+def _run_capture(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def _is_bootloader_root(path: pathlib.Path) -> bool:
+    info = path / "INFO_UF2.TXT"
+    if not info.is_file():
+        return False
+    text = info.read_text(encoding="utf-8", errors="ignore")
+    markers = ("UF2 Bootloader", "Raspberry Pi", "RP2350", "RPI-RP2")
+    return any(marker in text for marker in markers)
+
+
+def _bootloader_mounts() -> list[pathlib.Path]:
+    mounts: list[pathlib.Path] = []
+    if sys.platform == "win32":
+        import ctypes
+
+        bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+        for index in range(26):
+            if bitmask & (1 << index):
+                root = pathlib.Path(f"{chr(65 + index)}:\\")
+                if _is_bootloader_root(root):
+                    mounts.append(root)
+    else:
+        volumes = pathlib.Path("/Volumes")
+        if volumes.is_dir():
+            for entry in volumes.iterdir():
+                if entry.is_dir() and _is_bootloader_root(entry):
+                    mounts.append(entry)
+    return mounts
+
+
+def _mpremote_devs_text() -> str:
+    if not _venv_ready():
+        return ""
+    result = _run_capture(_mpremote_cmd() + ["devs"])
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def _micropython_online() -> bool:
+    text = _mpremote_devs_text()
+    if not text.strip():
+        return False
+    needles = ("MicroPython", "2e8a:0005", "Board in FS mode")
+    return any(needle in text for needle in needles)
+
+
+def cmd_status(_: argparse.Namespace) -> None:
+    mounts = _bootloader_mounts()
+    print("Pico 2 W status:")
+    if mounts:
+        for mount in mounts:
+            label = ""
+            if sys.platform == "win32":
+                label = str(mount)
+            else:
+                label = mount.name
+            print(f"  bootloader: {label} (ready to flash MicroPython)")
+    else:
+        print("  bootloader: not mounted (hold BOOTSEL while plugging in USB)")
+
+    uf2 = "yes" if MICROPYTHON_UF2_PATH.is_file() else f"no — run make firmware ({MICROPYTHON_UF2_PATH})"
+    print(f"  cached UF2: {uf2}")
+
+    if _venv_ready():
+        online = _micropython_online()
+        print(f"  MicroPython serial: {'ready' if online else 'not detected'}")
+        if online:
+            print("--- mpremote devs ---")
+            print(_mpremote_devs_text().rstrip())
+        else:
+            print("  hint: run make setup, or make flash then make deploy")
+    else:
+        print("  MicroPython serial: unknown (run make deps first)")
+
+
+def cmd_firmware(_: argparse.Namespace) -> None:
+    FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = MICROPYTHON_UF2_PATH.with_suffix(".uf2.part")
+    print(f"Downloading {MICROPYTHON_UF2_URL}")
+    try:
+        with urllib.request.urlopen(MICROPYTHON_UF2_URL, timeout=120) as response:
+            data = response.read()
+    except urllib.error.URLError as exc:
+        print(f"Download failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+    tmp.write_bytes(data)
+    tmp.replace(MICROPYTHON_UF2_PATH)
+    size_mb = len(data) / (1024 * 1024)
+    print(f"Saved {MICROPYTHON_UF2_PATH} ({size_mb:.2f} MiB)")
+
+
+def _flash_bootloader_mount(mount: pathlib.Path, uf2: pathlib.Path) -> None:
+    target = mount / uf2.name
+    print(f"Flashing {uf2.name} -> {mount}")
+    shutil.copy2(uf2, target)
+    # UF2 programming completes quickly; give the host OS time to detach the volume.
+    for _ in range(30):
+        if not mount.exists() or not _is_bootloader_root(mount):
+            print("Flash complete (bootloader drive detached).")
+            return
+        time.sleep(0.25)
+    print("UF2 copied; waiting for the board to reboot...")
+
+
+def _wait_for_micropython(timeout_s: int) -> bool:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if _micropython_online():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def cmd_flash(_: argparse.Namespace) -> None:
+    if not MICROPYTHON_UF2_PATH.is_file():
+        cmd_firmware(_)
+    mounts = _bootloader_mounts()
+    if not mounts:
+        print(
+            "No UF2 bootloader drive found.\n"
+            "Hold BOOTSEL on the Pico, plug in USB, release BOOTSEL, then run make flash again.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    _require_host_tools()
+    _flash_bootloader_mount(mounts[0], MICROPYTHON_UF2_PATH)
+    if _wait_for_micropython(RECONNECT_WAIT_S):
+        print("MicroPython is online on USB serial.")
+    else:
+        print(
+            f"MicroPython not detected after {RECONNECT_WAIT_S}s. "
+            "Try unplug/replug USB, then: make devices && make deploy",
+            file=sys.stderr,
+        )
+
+
+def _read_cached_pico_ip() -> str | None:
+    override = os.environ.get("SPA_ICY_IP", "").strip()
+    if override:
+        return override
+    try:
+        ip = PICO_IP_CACHE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return ip or None
+
+
+def _write_cached_pico_ip(ip: str) -> None:
+    try:
+        PICO_IP_CACHE.write_text(ip.strip(), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _http_probe(ip: str, timeout_s: float = 8) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://{ip}/", timeout=timeout_s) as resp:
+            print(f"HTTP check: {resp.status} OK from http://{ip}/")
+            return True
+    except urllib.error.URLError as exc:
+        print(f"HTTP check: FAILED — http://{ip}/ ({exc})", file=sys.stderr)
+        return False
+
+
+def _diagnose_reboot_wait() -> None:
+    print(f"Soft-reset; waiting {DIAGNOSE_BOOT_WAIT_S}s for Wi-Fi + main.py...")
+    _run(_connect_prefix() + ["reset"])
+    time.sleep(DIAGNOSE_BOOT_WAIT_S)
+
+
+def cmd_diagnose(_: argparse.Namespace) -> None:
+    """USB status snapshot + HTTP probe (restarts main.py so the web UI keeps running)."""
+    _require_host_tools()
+    _diagnose_reboot_wait()
+    script = """
+import config
+import network
+print("--- spa-icy diagnose ---")
+print("ssid configured:", bool(config.WIFI_SSID))
+print("hostname:", config.WIFI_HOSTNAME)
+w = network.WLAN(network.STA_IF)
+print("wifi active:", w.active())
+print("connected:", w.isconnected())
+if w.isconnected():
+    ip, mask, gw, dns = w.ifconfig()
+    print("ip:", ip)
+    print("web UI: http://%s/" % ip)
+else:
+    print("ip: (not connected)")
+try:
+    import os
+    print("onboard files:", sorted(os.listdir()))
+    print("www:", sorted(os.listdir("www")))
+except OSError as e:
+    print("www list error:", e)
+print("auto_start:", config.AUTO_START)
+"""
+    result = _run_capture(_connect_prefix() + ["exec", script.strip()])
+    out = (result.stdout or "").strip()
+    err = (result.stderr or "").strip()
+    if out:
+        print(out)
+    if err:
+        print(err, file=sys.stderr)
+    if result.returncode != 0:
+        raise SystemExit(result.returncode or 1)
+    if not _micropython_online():
+        print("Could not reach MicroPython. Try: make status", file=sys.stderr)
+        raise SystemExit(1)
+
+    ip = None
+    for line in out.splitlines():
+        if line.startswith("ip:"):
+            candidate = line.split(":", 1)[1].strip()
+            if candidate and candidate != "(not connected)":
+                ip = candidate
+            break
+
+    probe_ip = ip if ip and not ip.startswith("127.") else _read_cached_pico_ip()
+    if probe_ip:
+        if ip:
+            _write_cached_pico_ip(ip)
+        elif ip is None:
+            print(f"USB snapshot had no IP; probing cached http://{probe_ip}/")
+        _diagnose_reboot_wait()
+        if not _http_probe(probe_ip):
+            print("Try: make deploy && make reset", file=sys.stderr)
+    else:
+        print(
+            "No IP yet — wait and re-run diagnose, or set SPA_ICY_IP for HTTP probe.",
+            file=sys.stderr,
+        )
+        _diagnose_reboot_wait()
+
+
+def cmd_setup(_: argparse.Namespace) -> None:
+    """Host venv, MicroPython UF2, flash if needed, deploy spa-icy."""
+    if not _venv_ready():
+        cmd_deps(_)
+    else:
+        _require_host_tools()
+
+    if not MICROPYTHON_UF2_PATH.is_file():
+        cmd_firmware(_)
+
+    mounts = _bootloader_mounts()
+    if mounts:
+        _flash_bootloader_mount(mounts[0], MICROPYTHON_UF2_PATH)
+        if not _wait_for_micropython(RECONNECT_WAIT_S):
+            print("Waiting for MicroPython after flash...", file=sys.stderr)
+            if not _wait_for_micropython(RECONNECT_WAIT_S):
+                raise SystemExit(
+                    "Flash finished but MicroPython serial did not appear. "
+                    "Unplug/replug USB and run: make deploy"
+                )
+    elif not _micropython_online():
+        print(
+            "Pico is not in BOOTSEL mode and MicroPython is not on the serial port.\n"
+            "Either:\n"
+            "  1) Hold BOOTSEL, plug in USB, run: make setup\n"
+            "  2) Or flash MicroPython once, then run: make deploy",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    if not ENV_FILE.is_file():
+        print(
+            f"Note: no {ENV_FILE.name} yet — Wi-Fi will be skipped until you copy "
+            f"{ENV_EXAMPLE.name} to .env and run make deploy again.",
+            file=sys.stderr,
+        )
+
+    cmd_deploy(_)
+    print("setup complete — spa-icy is on the Pico.")
 
 
 def _connect_prefix() -> list[str]:
@@ -359,6 +658,11 @@ def cmd_preview(_: argparse.Namespace) -> None:
 def cmd_help(_: argparse.Namespace) -> None:
     host = "windows" if sys.platform.startswith("win") else sys.platform
     print(f"spa-icy Pico 2 W targets (host: {host})")
+    print("  make setup        Full bring-up: deps, UF2 flash if needed, deploy")
+    print("  make diagnose     Wi-Fi IP + files (no interactive REPL needed)")
+    print("  make status       Bootloader / MicroPython / cached UF2 state")
+    print("  make firmware     Download Pico 2 W MicroPython .uf2")
+    print("  make flash        Flash cached .uf2 when RP2350 drive is mounted")
     print("  make deps         Create .venv and install mpremote there")
     print("  make clean-venv   Remove the project .venv")
     print("  make check        Syntax-check Python sources on the host")
@@ -385,6 +689,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     handlers = {
         "help": cmd_help,
+        "setup": cmd_setup,
+        "diagnose": cmd_diagnose,
+        "status": cmd_status,
+        "firmware": cmd_firmware,
+        "flash": cmd_flash,
         "deps": cmd_deps,
         "check": cmd_check,
         "devices": cmd_devices,

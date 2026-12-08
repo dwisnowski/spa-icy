@@ -32,13 +32,20 @@ Host coding works from **Windows or macOS**. The Makefile calls `tools/pico_host
 | make | Scoop (`scoop install make`) or Git for Windows | Xcode CLT (`xcode-select --install`) |
 | Serial port | `COM5`, etc. | `/dev/cu.usbmodem…` |
 
-1. Flash **MicroPython for Pico 2 W** from [micropython.org/download](https://micropython.org/download/) (RP2350 / Pico 2 W build).
-2. From the repo root: `make deps` — creates a **project-local `.venv`** and installs `mpremote` there only (won’t touch your other Python projects).
-3. Copy [`.env.example`](.env.example) to **`.env`** and set your **2.4 GHz** Wi‑Fi SSID and password (`.env` is not committed). Tweak motion limits in `src/config.py` if needed, plug in the Pico, then:
+1. Copy [`.env.example`](.env.example) to **`.env`** and set your **2.4 GHz** Wi‑Fi SSID and password (optional; `.env` is not committed).
+2. Plug in the Pico. If it has no MicroPython yet, hold **BOOTSEL** while plugging in USB so **RP2350** appears as a USB drive.
+3. One-shot bring-up from the repo root:
 
 ```bash
-make info
-make devices
+make setup
+```
+
+`make setup` creates `.venv`, downloads the official [Pico 2 W MicroPython](https://micropython.org/download/RPI_PICO2_W/) `.uf2` into `.firmware/`, flashes it when the bootloader drive is mounted, then deploys `spa-icy`.
+
+Day-to-day after that:
+
+```bash
+make status
 make deploy
 
 # if auto port detect fails:
