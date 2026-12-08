@@ -75,9 +75,11 @@ Or copy everything under `src/` (plus generated `secrets.py`) with Thonny if you
 
 ### Web controls
 
-- **Start** — roam with laser
+- **Start** — roam with laser inside the play area
 - **Stop** — laser off, servos center
 - **Toggle laser** — on/off without stopping the run state
+- **Tap the floor view** — aim the laser there (stops auto chase until you press Start again)
+- **Set left / right / top / bottom** — save a boundary from the **current** laser position (stored on the Pico as `bounds.json` until you **Reset bounds**)
 
 ### Wi‑Fi credentials
 

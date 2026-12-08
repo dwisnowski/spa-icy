@@ -25,6 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
 SRC_NAMES = [
     "config.py",
+    "bounds.py",
     "pca9685.py",
     "servo.py",
     "laser.py",
@@ -532,6 +533,19 @@ def cmd_info(_: argparse.Namespace) -> None:
 class _PreviewState:
     """Simulates pan/tilt PWM + laser GPIO for local UI preview."""
 
+    _CONFIG = {
+        "pan_min": 30.0,
+        "pan_max": 150.0,
+        "tilt_min": 40.0,
+        "tilt_max": 140.0,
+    }
+    _EDGE_KEY = {
+        "left": "pan_min",
+        "right": "pan_max",
+        "top": "tilt_max",
+        "bottom": "tilt_min",
+    }
+
     def __init__(self) -> None:
         self.running = True
         self.laser_on = True
@@ -539,21 +553,71 @@ class _PreviewState:
         self.tilt_deg = 90.0
         self._pan_target = 120.0
         self._tilt_target = 70.0
+        self._saved_bounds: dict[str, float] = {}
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._animate, daemon=True)
         self._thread.start()
+
+    def _effective(self) -> dict[str, float]:
+        eff = dict(self._CONFIG)
+        eff.update(self._saved_bounds)
+        for lo, hi in (("pan_min", "pan_max"), ("tilt_min", "tilt_max")):
+            if eff[lo] > eff[hi]:
+                eff[lo], eff[hi] = eff[hi], eff[lo]
+        return eff
+
+    def _bounds_payload(self) -> dict:
+        eff = self._effective()
+        return {
+            "effective": eff,
+            "saved": {k: k in self._saved_bounds for k in self._CONFIG},
+            "config": dict(self._CONFIG),
+        }
+
+    def _canvas_to_degrees(self, x_norm: float, y_norm: float) -> tuple[float, float]:
+        eff = self._effective()
+        pan_n = max(0.0, min(1.0, (float(x_norm) - 0.12) / 0.76))
+        tilt_n = max(0.0, min(1.0, 1.0 - (float(y_norm) - 0.22) / 0.52))
+        pan = eff["pan_min"] + pan_n * (eff["pan_max"] - eff["pan_min"])
+        tilt = eff["tilt_min"] + tilt_n * (eff["tilt_max"] - eff["tilt_min"])
+        return pan, tilt
+
+    def aim_at_canvas(self, x_norm: float, y_norm: float) -> tuple[float, float]:
+        pan, tilt = self._canvas_to_degrees(x_norm, y_norm)
+        with self._lock:
+            self.running = False
+            self.laser_on = True
+            self.pan_deg = pan
+            self.tilt_deg = tilt
+            self._pan_target = pan
+            self._tilt_target = tilt
+        return pan, tilt
+
+    def set_bound(self, edge: str) -> None:
+        key = self._EDGE_KEY.get((edge or "").lower())
+        if not key:
+            raise ValueError("edge")
+        with self._lock:
+            value = self.pan_deg if key.startswith("pan") else self.tilt_deg
+            self._saved_bounds[key] = float(value)
+
+    def reset_bounds(self) -> None:
+        with self._lock:
+            self._saved_bounds.clear()
 
     def _animate(self) -> None:
         while True:
             with self._lock:
                 if self.running:
+                    eff = self._effective()
                     self.pan_deg += (self._pan_target - self.pan_deg) * 0.08
                     self.tilt_deg += (self._tilt_target - self.tilt_deg) * 0.08
                     if abs(self.pan_deg - self._pan_target) < 0.4:
-                        self._pan_target = 40 + (math.sin(time.time() * 0.37) + 1) * 50
+                        span = eff["pan_max"] - eff["pan_min"]
+                        self._pan_target = eff["pan_min"] + (math.sin(time.time() * 0.37) + 1) * 0.5 * span
                     if abs(self.tilt_deg - self._tilt_target) < 0.4:
-                        self._tilt_target = 50 + (math.cos(time.time() * 0.29) + 1) * 40
-                    # Occasional laser blink like the toy's off-chance pauses.
+                        span = eff["tilt_max"] - eff["tilt_min"]
+                        self._tilt_target = eff["tilt_min"] + (math.cos(time.time() * 0.29) + 1) * 0.5 * span
                     if int(time.time() * 2) % 17 == 0:
                         self.laser_on = False
                     elif int(time.time() * 2) % 17 == 2:
@@ -565,6 +629,7 @@ class _PreviewState:
         pulse = 500 + (deg / 180.0) * 2000
         duty = pulse / 20000.0
         return {
+            "driver": "gpio",
             "pin": pin,
             "deg": round(deg, 2),
             "pulse_us": int(round(pulse)),
@@ -576,16 +641,19 @@ class _PreviewState:
 
     def status(self) -> dict:
         with self._lock:
+            eff = self._effective()
             return {
                 "running": self.running,
-                "pan": self._servo(0, self.pan_deg, 30, 150),
-                "tilt": self._servo(1, self.tilt_deg, 40, 140),
+                "servo_backend": "gpio",
+                "pan": self._servo(0, self.pan_deg, eff["pan_min"], eff["pan_max"]),
+                "tilt": self._servo(1, self.tilt_deg, eff["tilt_min"], eff["tilt_max"]),
                 "laser": {
                     "pin": 2,
                     "on": self.laser_on,
                     "gpio": 1 if self.laser_on else 0,
                     "active_high": True,
                 },
+                "bounds": self._bounds_payload(),
             }
 
     def start(self) -> None:
@@ -597,8 +665,13 @@ class _PreviewState:
         with self._lock:
             self.running = False
             self.laser_on = False
-            self.pan_deg = 90.0
-            self.tilt_deg = 90.0
+            eff = self._effective()
+            mid_pan = (eff["pan_min"] + eff["pan_max"]) / 2
+            mid_tilt = (eff["tilt_min"] + eff["tilt_max"]) / 2
+            self.pan_deg = mid_pan
+            self.tilt_deg = mid_tilt
+            self._pan_target = mid_pan
+            self._tilt_target = mid_tilt
 
     def toggle_laser(self) -> None:
         with self._lock:
@@ -634,14 +707,52 @@ def cmd_preview(_: argparse.Namespace) -> None:
             self.end_headers()
             self.wfile.write(index_bytes)
 
+        def _read_json_body(self) -> dict:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length else b""
+            if not raw:
+                return {}
+            data = json.loads(raw.decode())
+            return data if isinstance(data, dict) else {}
+
+        def _json_response(self, payload: dict, code: int = 200) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self) -> None:
+            if self.path.startswith("/api/aim"):
+                data = self._read_json_body()
+                pan, tilt = state.aim_at_canvas(float(data["x"]), float(data["y"]))
+                self._json_response(
+                    {"ok": True, "pan": pan, "tilt": tilt, "running": state.running}
+                )
+                return
+            if self.path.startswith("/api/bounds/set"):
+                data = self._read_json_body()
+                try:
+                    state.set_bound(str(data.get("edge", "")))
+                except ValueError:
+                    self._json_response({"ok": False, "error": "edge"}, code=400)
+                    return
+                self._json_response({"ok": True, "bounds": state.status()["bounds"]})
+                return
+            if self.path.startswith("/api/bounds/reset"):
+                state.reset_bounds()
+                self._json_response({"ok": True, "bounds": state.status()["bounds"]})
+                return
             if self.path.startswith("/start"):
                 state.start()
             elif self.path.startswith("/stop"):
                 state.stop()
             elif self.path.startswith("/laser"):
                 state.toggle_laser()
-            self.send_response(204)
+            self.send_response(303)
+            self.send_header("Location", "/")
             self.end_headers()
 
     server = ThreadingHTTPServer(("127.0.0.1", PREVIEW_PORT), Handler)

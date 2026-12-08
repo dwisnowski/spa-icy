@@ -3,6 +3,7 @@
 import random
 import time
 
+import bounds
 import config
 from laser import Laser
 from servo import create_servo
@@ -22,44 +23,89 @@ def _tilt_output():
 
 class CatToy:
     def __init__(self):
+        bounds.load()
+        eff = bounds.effective()
         self.pan = create_servo(
             _pan_output(),
-            min_deg=config.PAN_MIN_DEG,
-            max_deg=config.PAN_MAX_DEG,
+            min_deg=eff["pan_min"],
+            max_deg=eff["pan_max"],
         )
         self.tilt = create_servo(
             _tilt_output(),
-            min_deg=config.TILT_MIN_DEG,
-            max_deg=config.TILT_MAX_DEG,
+            min_deg=eff["tilt_min"],
+            max_deg=eff["tilt_max"],
         )
         self.laser = Laser(config.LASER_PIN)
         self.running = False
+        self._manual_move = False
         self._on_wait = None
         self.pan.center()
         self.tilt.center()
+
+    def _apply_limits(self):
+        eff = bounds.effective()
+        self.pan.set_limits(eff["pan_min"], eff["pan_max"])
+        self.tilt.set_limits(eff["tilt_min"], eff["tilt_max"])
 
     def set_wait_hook(self, callback):
         """Optional callback polled during sleeps so Wi-Fi UI stays responsive."""
         self._on_wait = callback
 
-    def _wait_ms(self, ms):
+    def _wait_ms(self, ms, allow_manual=False):
         end = time.ticks_add(time.ticks_ms(), ms)
         while time.ticks_diff(end, time.ticks_ms()) > 0:
             if self._on_wait:
                 self._on_wait()
-            if not self.running:
+            if not self.running and not (allow_manual and self._manual_move):
                 return False
             time.sleep_ms(20)
-        return self.running
+        return self.running or (allow_manual and self._manual_move)
 
     def stop(self):
         self.running = False
+        self._manual_move = False
         self.laser.off()
         self.pan.center()
         self.tilt.center()
 
     def start(self):
         self.running = True
+        self._manual_move = False
+
+    def aim_at(self, pan_deg, tilt_deg):
+        """Manual aim: stop chase, keep laser on, ease to target."""
+        self.running = False
+        self._manual_move = True
+        self.laser.on()
+        eff = bounds.effective()
+        pan_deg = max(eff["pan_min"], min(eff["pan_max"], float(pan_deg)))
+        tilt_deg = max(eff["tilt_min"], min(eff["tilt_max"], float(tilt_deg)))
+        self._ease_to(pan_deg, tilt_deg, manual=True)
+        self._manual_move = False
+
+    def aim_at_canvas(self, x_norm, y_norm):
+        pan_deg, tilt_deg = bounds.canvas_to_degrees(x_norm, y_norm)
+        self.aim_at(pan_deg, tilt_deg)
+        return pan_deg, tilt_deg
+
+    def set_bound(self, edge):
+        eff_axis = {
+            "left": ("pan", "min"),
+            "right": ("pan", "max"),
+            "top": ("tilt", "max"),
+            "bottom": ("tilt", "min"),
+        }
+        spec = eff_axis.get((edge or "").lower())
+        if not spec:
+            raise ValueError("edge")
+        axis, _ = spec
+        value = self.pan.read() if axis == "pan" else self.tilt.read()
+        bounds.set_edge(edge, value)
+        self._apply_limits()
+
+    def reset_bounds(self):
+        bounds.clear()
+        self._apply_limits()
 
     def status(self):
         """Realtime pan/tilt PWM + laser GPIO snapshot for the web UI."""
@@ -69,10 +115,11 @@ class CatToy:
             "pan": self.pan.status(),
             "tilt": self.tilt.status(),
             "laser": self.laser.status(),
+            "bounds": bounds.status_payload(),
         }
 
-    def _ease_to(self, pan_target, tilt_target):
-        while self.running:
+    def _ease_to(self, pan_target, tilt_target, manual=False):
+        while self.running or manual:
             pan = self.pan.read()
             tilt = self.tilt.read()
             dp = pan_target - pan
@@ -91,13 +138,14 @@ class CatToy:
                 tilt = tilt_target
             self.pan.write(pan)
             self.tilt.write(tilt)
-            if not self._wait_ms(config.STEP_DELAY_MS):
+            if not self._wait_ms(config.STEP_DELAY_MS, allow_manual=manual):
                 return
 
     def _random_target(self):
+        eff = bounds.effective()
         return (
-            random.uniform(config.PAN_MIN_DEG, config.PAN_MAX_DEG),
-            random.uniform(config.TILT_MIN_DEG, config.TILT_MAX_DEG),
+            random.uniform(eff["pan_min"], eff["pan_max"]),
+            random.uniform(eff["tilt_min"], eff["tilt_max"]),
         )
 
     def tick(self):

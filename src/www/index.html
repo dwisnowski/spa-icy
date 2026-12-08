@@ -67,6 +67,8 @@
       display: block;
       border-radius: 0.9rem;
       background: linear-gradient(180deg, #d9ece3, #f6efe6 55%, #e7dccf);
+      cursor: crosshair;
+      touch-action: manipulation;
     }
     .meters {
       display: grid;
@@ -131,6 +133,17 @@
     button.start { background: var(--moss); }
     button.stop { background: var(--laser); }
     button.laser { grid-column: 1 / -1; background: #3a2f28; }
+    .bounds-hint {
+      margin: 0 0 0.65rem;
+      font-size: 0.85rem;
+      opacity: 0.75;
+      line-height: 1.4;
+    }
+    .row.bounds {
+      grid-template-columns: 1fr 1fr;
+    }
+    button.bound { background: #4a5d52; font-size: 0.92rem; padding: 0.75rem 0.6rem; }
+    button.bound.reset { grid-column: 1 / -1; background: #5c4a42; }
     .live {
       text-align: center;
       font-size: 0.8rem;
@@ -149,7 +162,18 @@
     </header>
 
     <section class="panel">
-      <canvas id="stage" width="840" height="480" aria-label="pan tilt laser visualization"></canvas>
+      <canvas id="stage" width="840" height="480" aria-label="pan tilt laser visualization — tap to aim"></canvas>
+    </section>
+
+    <section class="panel">
+      <p class="bounds-hint">Tap the floor to aim (stops chase until Start). Aim, then set play-area edges from the current spot.</p>
+      <div class="row bounds">
+        <button class="bound" type="button" data-bound="left">Set left</button>
+        <button class="bound" type="button" data-bound="right">Set right</button>
+        <button class="bound" type="button" data-bound="top">Set top</button>
+        <button class="bound" type="button" data-bound="bottom">Set bottom</button>
+        <button class="bound reset" type="button" id="boundsReset">Reset bounds</button>
+      </div>
     </section>
 
     <section class="panel meters">
@@ -236,15 +260,46 @@
       ctx.stroke();
     }
 
-    function projectSpot(pan, tilt) {
-      const panMin = pan.min_deg, panMax = pan.max_deg;
-      const tiltMin = tilt.min_deg, tiltMax = tilt.max_deg;
-      const panN = (pan.deg - panMin) / (panMax - panMin || 1);
-      const tiltN = (tilt.deg - tiltMin) / (tiltMax - tiltMin || 1);
-      // Map to floor plane in front of the turret.
+    function effectiveBounds(data) {
+      if (data.bounds && data.bounds.effective) return data.bounds.effective;
+      return {
+        pan_min: data.pan.min_deg,
+        pan_max: data.pan.max_deg,
+        tilt_min: data.tilt.min_deg,
+        tilt_max: data.tilt.max_deg,
+      };
+    }
+
+    function degToSpot(panDeg, tiltDeg, b) {
+      const panN = (panDeg - b.pan_min) / (b.pan_max - b.pan_min || 1);
+      const tiltN = (tiltDeg - b.tilt_min) / (b.tilt_max - b.tilt_min || 1);
       const x = 0.12 + panN * 0.76;
       const y = 0.22 + (1 - tiltN) * 0.52;
       return { x, y };
+    }
+
+    function projectSpot(pan, tilt, b) {
+      return degToSpot(pan.deg, tilt.deg, b);
+    }
+
+    function canvasNormFromEvent(ev) {
+      const rect = stage.getBoundingClientRect();
+      const scaleX = stage.width / rect.width;
+      const scaleY = stage.height / rect.height;
+      const x = (ev.clientX - rect.left) * scaleX / stage.width;
+      const y = (ev.clientY - rect.top) * scaleY / stage.height;
+      return { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
+    }
+
+    async function postJson(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
     }
 
     function drawStage(data) {
@@ -279,9 +334,32 @@
       const pan = data.pan;
       const tilt = data.tilt;
       const laser = data.laser;
-      const spot = projectSpot(pan, tilt);
+      const b = effectiveBounds(data);
+      const spot = projectSpot(pan, tilt, b);
       const spotX = w * spot.x;
       const spotY = h * spot.y;
+
+      const saved = (data.bounds && data.bounds.saved) || {};
+      const anyBound = Object.keys(saved).some((k) => saved[k]);
+      if (anyBound) {
+        const corners = [
+          degToSpot(b.pan_min, b.tilt_max, b),
+          degToSpot(b.pan_max, b.tilt_max, b),
+          degToSpot(b.pan_max, b.tilt_min, b),
+          degToSpot(b.pan_min, b.tilt_min, b),
+        ];
+        sctx.strokeStyle = "rgba(47, 107, 79, 0.55)";
+        sctx.lineWidth = 2;
+        sctx.setLineDash([8, 6]);
+        sctx.beginPath();
+        sctx.moveTo(w * corners[0].x, h * corners[0].y);
+        for (let i = 1; i < corners.length; i++) {
+          sctx.lineTo(w * corners[i].x, h * corners[i].y);
+        }
+        sctx.closePath();
+        sctx.stroke();
+        sctx.setLineDash([]);
+      }
 
       // Turret base
       sctx.fillStyle = "#2a221c";
@@ -406,6 +484,39 @@
           await fetch(btn.getAttribute("data-action"), { method: "POST", cache: "no-store" });
         } catch (_) {}
       });
+    });
+
+    stage.addEventListener("click", async (ev) => {
+      const norm = canvasNormFromEvent(ev);
+      try {
+        liveEl.className = "live";
+        liveEl.textContent = "aiming…";
+        await postJson("/api/aim", { x: norm.x, y: norm.y });
+        liveEl.textContent = "aimed — idle until Start";
+      } catch (err) {
+        liveEl.className = "live bad";
+        liveEl.textContent = "aim failed (" + err.message + ")";
+      }
+    });
+
+    document.querySelectorAll("[data-bound]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await postJson("/api/bounds/set", { edge: btn.getAttribute("data-bound") });
+        } catch (err) {
+          liveEl.className = "live bad";
+          liveEl.textContent = "bound failed (" + err.message + ")";
+        }
+      });
+    });
+
+    document.getElementById("boundsReset").addEventListener("click", async () => {
+      try {
+        await postJson("/api/bounds/reset", {});
+      } catch (err) {
+        liveEl.className = "live bad";
+        liveEl.textContent = "reset failed (" + err.message + ")";
+      }
     });
 
     poll();

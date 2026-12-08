@@ -78,6 +78,11 @@ class GpioServo:
         mid = (self._min_deg + self._max_deg) / 2
         return self.write(mid)
 
+    def set_limits(self, min_deg, max_deg):
+        self._min_deg = float(min_deg)
+        self._max_deg = float(max_deg)
+        self.write(self._deg)
+
     def status(self):
         period_us = 1_000_000.0 / self._freq
         duty = self._pulse_us / period_us if period_us else 0.0
@@ -142,6 +147,11 @@ class Pca9685Servo:
     def center(self):
         mid = (self._min_deg + self._max_deg) / 2
         return self.write(mid)
+
+    def set_limits(self, min_deg, max_deg):
+        self._min_deg = float(min_deg)
+        self._max_deg = float(max_deg)
+        self.write(self._deg)
 
     def status(self):
         period_us = float(self._board.period_us)
