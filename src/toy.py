@@ -5,7 +5,7 @@ import time
 
 import bounds
 import config
-from laser import Laser
+from laser import create_laser
 from servo import create_servo
 
 
@@ -35,7 +35,7 @@ class CatToy:
             min_deg=eff["tilt_min"],
             max_deg=eff["tilt_max"],
         )
-        self.laser = Laser(config.LASER_PIN)
+        self.laser = create_laser()
         self.running = False
         self._manual_move = False
         self._on_wait = None
@@ -65,8 +65,8 @@ class CatToy:
         self.running = False
         self._manual_move = False
         self.laser.off()
-        self.pan.center()
-        self.tilt.center()
+        self.pan.release()
+        self.tilt.release()
 
     def start(self):
         self.running = True
@@ -107,11 +107,46 @@ class CatToy:
         bounds.clear()
         self._apply_limits()
 
+    def _axis_output(self, axis):
+        name = (axis or "").lower()
+        if name == "pan":
+            return self.pan
+        if name == "tilt":
+            return self.tilt
+        if name == "laser":
+            return self.laser
+        raise ValueError("axis")
+
+    def set_axis_pulse(self, axis, pulse_us):
+        """Manual PWM (stops chase). pulse_us=0 releases that output."""
+        self.running = False
+        self._manual_move = False
+        name = (axis or "").lower()
+        out = self._axis_output(name)
+        pulse = float(pulse_us)
+        if pulse <= 0:
+            if name == "laser":
+                out.off()
+            else:
+                out.release()
+            return 0
+        return out.set_pulse_us(pulse)
+
+    def release_axis(self, axis):
+        self.running = False
+        self._manual_move = False
+        out = self._axis_output(axis)
+        if axis == "laser":
+            out.off()
+        else:
+            out.release()
+
     def status(self):
         """Realtime pan/tilt PWM + laser GPIO snapshot for the web UI."""
         return {
             "running": self.running,
             "servo_backend": (config.SERVO_BACKEND or "gpio").lower(),
+            "pwm_period_us": int(1_000_000 / config.SERVO_FREQ_HZ),
             "pan": self.pan.status(),
             "tilt": self.tilt.status(),
             "laser": self.laser.status(),

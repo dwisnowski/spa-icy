@@ -17,8 +17,15 @@ PCA9685_I2C_ADDR = 0x40
 PAN_CHANNEL = 1
 TILT_CHANNEL = 2
 
-# Laser enable (always a Pico GPIO; switch with a transistor — see docs/wiring.md)
+# Laser: "gpio" (Pico GP + transistor) or "pca9685" (driver PWM channel).
+LASER_BACKEND = "pca9685"
+LASER_CHANNEL = 0
 LASER_PIN = 2
+# PCA9685 on-state pulse width (µs). 0 = full period. Only used when LASER_SWITCH_MODE = "pwm".
+LASER_ON_US = 0
+# "digital" = PWM0 only full on or release (no dimming). Use with laser + on channel V+
+# and an N-MOSFET on laser − driven by PWM0 SIG (see docs/wiring.md).
+LASER_SWITCH_MODE = "digital"
 
 # Hobby-servo timing (E-flite EFLRS75 / Hitec HS-55 class)
 SERVO_FREQ_HZ = 50

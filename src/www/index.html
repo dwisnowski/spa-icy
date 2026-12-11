@@ -151,6 +151,38 @@
       margin-top: 0.75rem;
     }
     .live.bad { color: #7a3b2e; opacity: 1; }
+    .pwm-row {
+      margin-bottom: 1rem;
+    }
+    .pwm-row:last-child { margin-bottom: 0; }
+    .pwm-head {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .pwm-head strong { font-size: 0.95rem; }
+    .pwm-val {
+      flex: 1;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.85rem;
+      opacity: 0.8;
+    }
+    button.pwm-release {
+      width: auto;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.85rem;
+      border-radius: 0.65rem;
+      background: #5c4a42;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--moss);
+    }
+    input[type="range"]:disabled { opacity: 0.45; }
+    .laser-digital { margin-top: 0.35rem; }
+    .laser-digital button { padding: 0.75rem; font-size: 0.95rem; }
   </style>
 </head>
 <body>
@@ -190,10 +222,42 @@
         <canvas class="wave" id="tiltWave" width="320" height="42"></canvas>
       </div>
       <div class="meter">
-        <h2>Laser GPIO</h2>
+        <h2>Laser</h2>
         <div class="readout" id="laserText">—</div>
         <div class="bar laser"><span id="laserBar"></span></div>
         <canvas class="wave" id="laserWave" width="320" height="42"></canvas>
+      </div>
+    </section>
+
+    <section class="panel pwm-controls">
+      <p class="bounds-hint">Manual PWM (stops chase). Servos: 500–2500 µs. Laser: digital on/off when wired per <code>LASER_SWITCH_MODE</code> in config (no dimming). <strong>Release</strong> cuts power to that output.</p>
+      <div class="pwm-row">
+        <div class="pwm-head">
+          <strong>Pan</strong>
+          <span class="pwm-val" id="panPwmVal">—</span>
+          <button class="pwm-release" type="button" data-release="pan">Release</button>
+        </div>
+        <input type="range" id="panPwm" min="500" max="2500" step="5"/>
+      </div>
+      <div class="pwm-row">
+        <div class="pwm-head">
+          <strong>Tilt</strong>
+          <span class="pwm-val" id="tiltPwmVal">—</span>
+          <button class="pwm-release" type="button" data-release="tilt">Release</button>
+        </div>
+        <input type="range" id="tiltPwm" min="500" max="2500" step="5"/>
+      </div>
+      <div class="pwm-row" id="laserPwmRow">
+        <div class="pwm-head">
+          <strong>Laser</strong>
+          <span class="pwm-val" id="laserPwmVal">—</span>
+          <button class="pwm-release" type="button" data-release="laser">Release</button>
+        </div>
+        <input type="range" id="laserPwm" min="0" max="20000" step="50"/>
+        <div class="row laser-digital" id="laserDigitalBtns" hidden>
+          <button type="button" class="start" id="laserOnBtn">Laser on</button>
+          <button type="button" class="stop" id="laserOffBtn">Laser off</button>
+        </div>
       </div>
     </section>
 
@@ -222,9 +286,102 @@
     const laserWave = document.getElementById("laserWave");
 
     let last = null;
-    let pollMs = 120;
+    let pollMs = 250;
+    const pwmAxes = ["pan", "tilt", "laser"];
+    const pwmDrag = { pan: false, tilt: false, laser: false };
+    const pwmSliders = {
+      pan: document.getElementById("panPwm"),
+      tilt: document.getElementById("tiltPwm"),
+      laser: document.getElementById("laserPwm"),
+    };
+    const pwmVals = {
+      pan: document.getElementById("panPwmVal"),
+      tilt: document.getElementById("tiltPwmVal"),
+      laser: document.getElementById("laserPwmVal"),
+    };
+    const pwmSendTimers = { pan: null, tilt: null, laser: null };
 
     function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function pwmPeriod(data, axis) {
+      const a = data[axis];
+      return a.period_us || data.pwm_period_us || 20000;
+    }
+
+    function isDigitalLaser(meta) {
+      return meta && (meta.switch_mode === "digital" || meta.driver === "gpio");
+    }
+
+    function pwmLimits(data, axis) {
+      const a = data[axis];
+      const period = pwmPeriod(data, axis);
+      if (axis === "laser" && isDigitalLaser(a)) {
+        return { min: 0, max: period };
+      }
+      return {
+        min: a.min_pulse_us != null ? a.min_pulse_us : (axis === "laser" ? 0 : 500),
+        max: a.max_pulse_us != null ? a.max_pulse_us : (axis === "laser" ? period : 2500),
+      };
+    }
+
+    function formatPwmLabel(pulseUs, periodUs, powered) {
+      if (powered === false) return "released";
+      const duty = periodUs ? (pulseUs / periodUs) * 100 : 0;
+      return pulseUs + " µs · " + duty.toFixed(1) + "% duty";
+    }
+
+    async function sendPwm(axis, pulseUs) {
+      try {
+        await postJson("/api/pwm", { axis: axis, pulse_us: pulseUs });
+        liveEl.className = "live";
+        liveEl.textContent = "PWM " + axis + " → " + pulseUs + " µs";
+      } catch (err) {
+        liveEl.className = "live bad";
+        liveEl.textContent = "PWM failed (" + err.message + ")";
+      }
+    }
+
+    function queuePwm(axis, pulseUs, immediate) {
+      clearTimeout(pwmSendTimers[axis]);
+      if (immediate) {
+        sendPwm(axis, pulseUs);
+        return;
+      }
+      pwmSendTimers[axis] = setTimeout(() => sendPwm(axis, pulseUs), 50);
+    }
+
+    function syncPwmControls(data) {
+      if (!data) return;
+      pwmAxes.forEach((axis) => {
+        const slider = pwmSliders[axis];
+        const meta = data[axis];
+        if (!slider || !meta) return;
+        const lim = pwmLimits(data, axis);
+        slider.min = lim.min;
+        slider.max = lim.max;
+        const period = pwmPeriod(data, axis);
+        if (!pwmDrag[axis]) {
+          const pulse = meta.powered === false ? lim.min : (meta.pulse_us || lim.min);
+          slider.value = pulse;
+          pwmVals[axis].textContent = formatPwmLabel(
+            meta.powered === false ? 0 : meta.pulse_us,
+            period,
+            meta.powered
+          );
+        }
+        if (axis === "laser") {
+          const digital = isDigitalLaser(meta);
+          const laserSlider = pwmSliders.laser;
+          const digitalBtns = document.getElementById("laserDigitalBtns");
+          if (laserSlider) laserSlider.hidden = digital;
+          if (digitalBtns) digitalBtns.hidden = !digital;
+          if (digital) {
+            pwmVals.laser.textContent = meta.powered && meta.on ? "ON (full)" : "OFF / released";
+          }
+        }
+        slider.disabled = meta.driver === "gpio" && axis === "laser";
+      });
+    }
 
     function drawPwmWave(canvas, pulseUs, periodUs, color, high) {
       const ctx = canvas.getContext("2d");
@@ -238,7 +395,7 @@
 
       const cycles = 2;
       const periodPx = w / cycles;
-      const duty = clamp(pulseUs / periodUs, 0.02, 0.98);
+      const duty = clamp(pulseUs / periodUs, 0, 1);
       const highY = h * 0.22;
       const lowY = h * 0.78;
       ctx.strokeStyle = color;
@@ -445,21 +602,37 @@
         axisLabel(tilt) + (tilt.driver === "pca9685" && tilt.i2c_addr != null ? " @ 0x" + tilt.i2c_addr.toString(16) : "") + "<br>" +
         tilt.deg.toFixed(1) + "° · " + tilt.pulse_us + " µs<br>" +
         "duty " + (tilt.duty * 100).toFixed(2) + "% @ " + tilt.freq_hz + " Hz";
+      function laserLabel(laser) {
+        if (laser.label) return laser.label;
+        if (laser.driver === "pca9685") return "PWM" + (laser.channel != null ? laser.channel : laser.pin);
+        return "GP" + laser.pin;
+      }
+      const laserLine = laser.driver === "pca9685" && laser.pulse_us
+        ? laser.pulse_us + " µs · duty " + ((laser.duty || 0) * 100).toFixed(2) + "%"
+        : "GPIO " + laser.gpio;
       laserText.innerHTML =
-        "GP" + laser.pin + "<br>" +
-        (laser.on ? "ON" : "OFF") + " · GPIO " + laser.gpio +
+        laserLabel(laser) + (laser.driver === "pca9685" && laser.i2c_addr != null ? " @ 0x" + laser.i2c_addr.toString(16) : "") + "<br>" +
+        (laser.on ? "ON" : "OFF") + (laser.powered === false ? " · released" : "") + " · " + laserLine +
         "<br>active-" + (laser.active_high ? "high" : "low");
 
       const panPct = ((pan.pulse_us - 500) / 2000) * 100;
       const tiltPct = ((tilt.pulse_us - 500) / 2000) * 100;
       panBar.style.width = clamp(panPct, 0, 100) + "%";
       tiltBar.style.width = clamp(tiltPct, 0, 100) + "%";
-      laserBar.style.width = laser.gpio ? "100%" : "8%";
+      const laserPeriod = laser.period_us || period;
+      const laserPct = laser.driver === "pca9685"
+        ? ((laser.pulse_us || 0) / laserPeriod) * 100
+        : (laser.gpio ? 100 : 0);
+      laserBar.style.width = clamp(laserPct, 0, 100) + "%";
 
       drawPwmWave(panWave, pan.pulse_us, period, "#1a1410", true);
       drawPwmWave(tiltWave, tilt.pulse_us, period, "#2f6b4f", true);
-      drawPwmWave(laserWave, laser.gpio ? period * 0.92 : period * 0.08, period, "#ff2a4a", true);
+      const laserWaveUs = laser.driver === "pca9685"
+        ? (laser.pulse_us || (laser.gpio ? period * 0.92 : 0))
+        : (laser.gpio ? period * 0.92 : period * 0.08);
+      drawPwmWave(laserWave, laserWaveUs, laserPeriod, "#ff2a4a", true);
       drawStage(data);
+      syncPwmControls(data);
     }
 
     async function poll() {
@@ -517,6 +690,53 @@
         liveEl.className = "live bad";
         liveEl.textContent = "reset failed (" + err.message + ")";
       }
+    });
+
+    pwmAxes.forEach((axis) => {
+      const slider = pwmSliders[axis];
+      slider.addEventListener("pointerdown", () => { pwmDrag[axis] = true; });
+      const endDrag = () => {
+        pwmDrag[axis] = false;
+        const pulse = parseInt(slider.value, 10);
+        queuePwm(axis, pulse, true);
+      };
+      slider.addEventListener("pointerup", endDrag);
+      slider.addEventListener("pointercancel", endDrag);
+      slider.addEventListener("change", endDrag);
+      slider.addEventListener("input", () => {
+        const pulse = parseInt(slider.value, 10);
+        const period = last ? pwmPeriod(last, axis) : 20000;
+        pwmVals[axis].textContent = formatPwmLabel(pulse, period, pulse > 0);
+        queuePwm(axis, pulse, false);
+      });
+    });
+
+    document.getElementById("laserOnBtn").addEventListener("click", () => {
+      const period = last ? pwmPeriod(last, "laser") : 20000;
+      queuePwm("laser", period, true);
+    });
+    document.getElementById("laserOffBtn").addEventListener("click", async () => {
+      try {
+        await postJson("/api/pwm/release", { axis: "laser" });
+        pwmVals.laser.textContent = "released";
+      } catch (err) {
+        liveEl.className = "live bad";
+        liveEl.textContent = "release failed (" + err.message + ")";
+      }
+    });
+
+    document.querySelectorAll("[data-release]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const axis = btn.getAttribute("data-release");
+        try {
+          await postJson("/api/pwm/release", { axis: axis });
+          pwmVals[axis].textContent = "released";
+          if (pwmSliders[axis]) pwmSliders[axis].value = pwmSliders[axis].min;
+        } catch (err) {
+          liveEl.className = "live bad";
+          liveEl.textContent = "release failed (" + err.message + ")";
+        }
+      });
     });
 
     poll();

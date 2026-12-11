@@ -12,28 +12,62 @@ except ImportError:
 
 def _load_index():
     try:
-        with open("www/index.html") as fh:
+        with open("www/index.html", "rb") as fh:
             return fh.read()
     except OSError:
         return (
-            "<!DOCTYPE html><html><body>"
-            "<h1>spa-icy</h1>"
-            "<p>Missing www/index.html on the Pico. Redeploy with make deploy.</p>"
-            "</body></html>"
+            b"<!DOCTYPE html><html><body>"
+            b"<h1>spa-icy</h1>"
+            b"<p>Missing www/index.html on the Pico. Redeploy with make deploy.</p>"
+            b"</body></html>"
         )
 
 
-def _split_request(raw):
+def _content_length(header_text):
+    for line in header_text.split("\r\n"):
+        if line.lower().startswith("content-length:"):
+            try:
+                return int(line.split(":", 1)[1].strip())
+            except (ValueError, IndexError):
+                return 0
+    return 0
+
+
+def _read_request(client, chunk_limit=8192):
+    """Read a full HTTP request (handles body split across multiple recv)."""
+    buf = b""
+    while b"\r\n\r\n" not in buf and len(buf) < chunk_limit:
+        chunk = client.recv(1024)
+        if not chunk:
+            break
+        buf += chunk
+    if b"\r\n\r\n" not in buf:
+        try:
+            line = buf.decode().split("\r\n", 1)[0] if buf else ""
+        except Exception:
+            line = ""
+        return line, ""
+    head, body = buf.split(b"\r\n\r\n", 1)
     try:
-        text = raw.decode()
+        header_text = head.decode()
     except Exception:
         return "", ""
-    if "\r\n\r\n" not in text:
-        line = text.split("\r\n", 1)[0] if text else ""
-        return line, ""
-    head, body = text.split("\r\n\r\n", 1)
-    line = head.split("\r\n", 1)[0] if head else ""
-    return line, body
+    line = header_text.split("\r\n", 1)[0] if header_text else ""
+    need = _content_length(header_text)
+    if need > chunk_limit:
+        need = chunk_limit
+    while len(body) < need:
+        chunk = client.recv(min(1024, need - len(body)))
+        if not chunk:
+            break
+        body += chunk
+    if need:
+        body = body[:need]
+    try:
+        body_text = body.decode()
+    except Exception:
+        body_text = ""
+    return line, body_text
 
 
 def _json_body(body_text):
@@ -58,22 +92,27 @@ class WebServer:
         self._sock = socket.socket()
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(addr)
-        self._sock.listen(2)
+        self._sock.listen(5)
         self._sock.settimeout(0.05)
         print("HTTP on port", self.port)
 
     def poll(self):
         if self._sock is None:
             return
-        try:
-            client, _ = self._sock.accept()
-        except OSError:
-            return
+        # Browsers open several connections at once (page, favicon, status
+        # polls). Drain a few per call so none sit in the backlog and get
+        # dropped, which shows up as a blank / half-loaded page.
+        for _ in range(12):
+            try:
+                client, _addr = self._sock.accept()
+            except OSError:
+                break
+            self._serve(client)
 
+    def _serve(self, client):
         try:
-            client.settimeout(1)
-            req = client.recv(2048)
-            line, body = _split_request(req)
+            client.settimeout(3)
+            line, body = _read_request(client)
             parts = line.split(" ")
             method = parts[0] if parts else "GET"
             path = parts[1] if len(parts) > 1 else "/"
@@ -86,6 +125,10 @@ class WebServer:
                 elif path.startswith("/api/bounds/reset"):
                     self.toy.reset_bounds()
                     self._json(client, {"ok": True, "bounds": self.toy.status()["bounds"]})
+                elif path.startswith("/api/pwm/release"):
+                    self._handle_pwm_release(client, body)
+                elif path.startswith("/api/pwm"):
+                    self._handle_pwm(client, body)
                 elif path.startswith("/start"):
                     self.toy.start()
                     self.toy.laser.on()
@@ -100,10 +143,13 @@ class WebServer:
                     self._json(client, {"ok": False, "error": "not found"}, status="404 Not Found")
             elif path.startswith("/api/status"):
                 self._json(client, self.toy.status())
-            else:
+            elif path == "/" or path.startswith("/?") or path.startswith("/index"):
                 if self._index is None:
                     self._index = _load_index()
                 self._html(client, self._index)
+            else:
+                # favicon.ico etc. -- answer instantly instead of sending the page.
+                client.send("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         except Exception as exc:
             print("HTTP error:", exc)
         finally:
@@ -128,6 +174,30 @@ class WebServer:
             },
         )
 
+    def _handle_pwm(self, client, body):
+        data = _json_body(body)
+        if data is None or "axis" not in data or "pulse_us" not in data:
+            self._json(client, {"ok": False, "error": "bad json"}, status="400 Bad Request")
+            return
+        try:
+            pulse = self.toy.set_axis_pulse(data["axis"], float(data["pulse_us"]))
+        except ValueError:
+            self._json(client, {"ok": False, "error": "axis"}, status="400 Bad Request")
+            return
+        self._json(client, {"ok": True, "pulse_us": pulse})
+
+    def _handle_pwm_release(self, client, body):
+        data = _json_body(body) or {}
+        if "axis" not in data:
+            self._json(client, {"ok": False, "error": "bad json"}, status="400 Bad Request")
+            return
+        try:
+            self.toy.release_axis(data["axis"])
+        except ValueError:
+            self._json(client, {"ok": False, "error": "axis"}, status="400 Bad Request")
+            return
+        self._json(client, {"ok": True})
+
     def _handle_bounds_set(self, client, body):
         data = _json_body(body)
         if data is None or "edge" not in data:
@@ -145,13 +215,17 @@ class WebServer:
             "HTTP/1.0 200 OK\r\n"
             "Content-Type: text/html; charset=utf-8\r\n"
             "Cache-Control: no-store\r\n"
+            "Content-Length: {}\r\n"
             "Connection: close\r\n\r\n"
-        )
+        ).format(len(body))
         client.send(headers)
-        view = memoryview(body.encode())
+        view = memoryview(body)
         offset = 0
         while offset < len(view):
-            offset += client.send(view[offset : offset + 1024])
+            sent = client.send(view[offset : offset + 2048])
+            if not sent:
+                break
+            offset += sent
 
     def _json(self, client, payload, status="200 OK"):
         body = json.dumps(payload)
@@ -160,8 +234,9 @@ class WebServer:
             "Content-Type: application/json\r\n"
             "Cache-Control: no-store\r\n"
             "Access-Control-Allow-Origin: *\r\n"
+            "Content-Length: {}\r\n"
             "Connection: close\r\n\r\n"
-        ).format(status)
+        ).format(status, len(body))
         client.send(headers)
         client.send(body)
 

@@ -337,6 +337,81 @@ def _write_cached_pico_ip(ip: str) -> None:
         pass
 
 
+_PICO_WIFI_SCRIPT = """
+import network
+try:
+    import config as c
+    h = getattr(c, "WIFI_HOSTNAME", "")
+    configured = getattr(c, "WIFI_SSID", "") or ""
+except Exception:
+    h = ""
+    configured = ""
+w = network.WLAN(network.STA_IF)
+print("spaicy_configured_ssid", configured)
+print("spaicy_connected", 1 if w.isconnected() else 0)
+print("spaicy_hostname", h)
+if w.isconnected():
+    ip, mask, gw, dns = w.ifconfig()
+    print("spaicy_ip", ip)
+    print("spaicy_mask", mask)
+    print("spaicy_gw", gw)
+    try:
+        active = w.config("ssid") or ""
+    except Exception:
+        active = ""
+    print("spaicy_ssid", active)
+""".strip()
+
+
+def _parse_pico_wifi_snapshot(text: str) -> dict[str, object]:
+    data: dict[str, object] = {
+        "connected": False,
+        "hostname": "",
+        "configured_ssid": "",
+        "ssid": "",
+        "ip": None,
+        "mask": None,
+        "gw": None,
+    }
+    for line in text.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, val = parts[0], parts[1].strip()
+        if key == "spaicy_connected":
+            data["connected"] = val == "1"
+        elif key == "spaicy_hostname":
+            data["hostname"] = val
+        elif key == "spaicy_configured_ssid":
+            data["configured_ssid"] = val
+        elif key == "spaicy_ssid":
+            data["ssid"] = val
+        elif key == "spaicy_ip":
+            data["ip"] = val
+        elif key == "spaicy_mask":
+            data["mask"] = val
+        elif key == "spaicy_gw":
+            data["gw"] = val
+    return data
+
+
+def _query_pico_wifi() -> dict[str, object] | None:
+    """WLAN snapshot over USB serial. Does not reset the board."""
+    if not _venv_ready() or not _micropython_online():
+        return None
+    result = _run_capture(_connect_prefix() + ["exec", _PICO_WIFI_SCRIPT])
+    if result.returncode != 0:
+        return None
+    out = (result.stdout or "") + (result.stderr or "")
+    snapshot = _parse_pico_wifi_snapshot(out)
+    if not any(k in out for k in ("spaicy_connected", "spaicy_ip")):
+        return None
+    ip = snapshot.get("ip")
+    if isinstance(ip, str) and ip and not ip.startswith("127."):
+        _write_cached_pico_ip(ip)
+    return snapshot
+
+
 def _http_probe(ip: str, timeout_s: float = 8) -> bool:
     try:
         with urllib.request.urlopen(f"http://{ip}/", timeout=timeout_s) as resp:
@@ -529,6 +604,63 @@ def cmd_info(_: argparse.Namespace) -> None:
     print("  macOS   -> set PORT=/dev/cu.usbmodem14101")
     print("  either  -> PORT=auto (default)")
 
+    cached_ip = _read_cached_pico_ip()
+    snapshot = _query_pico_wifi()
+    if snapshot is None:
+        if not _venv_ready():
+            print("pico Wi-Fi  : (run make deps, then plug in Pico over USB)")
+        elif not _micropython_online():
+            print("pico Wi-Fi  : (Pico not on USB — plug in to read live IP)")
+        else:
+            print("pico Wi-Fi  : (could not query over USB — try make reset)")
+        if cached_ip:
+            print(f"last known  : http://{cached_ip}/  (cached in {PICO_IP_CACHE.name}, may be stale)")
+        return
+
+    configured_ssid = snapshot.get("configured_ssid")
+    active_ssid = snapshot.get("ssid")
+    if isinstance(active_ssid, str) and active_ssid:
+        print(f"wifi SSID   : {active_ssid}")
+    elif isinstance(configured_ssid, str) and configured_ssid:
+        if snapshot.get("connected"):
+            print(f"wifi SSID   : {configured_ssid}")
+        else:
+            print(f"wifi SSID   : {configured_ssid} (configured — not connected yet)")
+    else:
+        print("wifi SSID   : (not set — add WIFI_SSID to .env and run make deploy)")
+
+    if snapshot.get("connected"):
+        ip = snapshot.get("ip")
+        if isinstance(ip, str) and ip:
+            print(f"pico IP     : {ip}")
+            print(f"web UI      : http://{ip}/")
+            mask = snapshot.get("mask")
+            gw = snapshot.get("gw")
+            if mask or gw:
+                print(f"network     : mask {mask}  gateway {gw}")
+            hostname = snapshot.get("hostname")
+            if isinstance(hostname, str) and hostname:
+                print(f"hostname    : {hostname}  (try http://{hostname}.local/ on some LANs)")
+            if cached_ip and cached_ip != ip:
+                print(f"note        : IP changed (was {cached_ip}); set a DHCP reservation on your router")
+            if (
+                isinstance(active_ssid, str)
+                and isinstance(configured_ssid, str)
+                and active_ssid
+                and configured_ssid
+                and active_ssid != configured_ssid
+            ):
+                print(
+                    f"note        : connected SSID {active_ssid!r} differs from "
+                    f"configured {configured_ssid!r}"
+                )
+        else:
+            print("pico Wi-Fi  : connected (no address yet)")
+    else:
+        print("pico Wi-Fi  : not connected to your AP")
+        if cached_ip:
+            print(f"last known  : http://{cached_ip}/  (cached — run make info again after Wi-Fi joins)")
+
 
 class _PreviewState:
     """Simulates pan/tilt PWM + laser GPIO for local UI preview."""
@@ -551,6 +683,12 @@ class _PreviewState:
         self.laser_on = True
         self.pan_deg = 90.0
         self.tilt_deg = 90.0
+        self.pan_pulse_us = 1500
+        self.tilt_pulse_us = 1500
+        self.laser_pulse_us = 20000
+        self.pan_powered = True
+        self.tilt_powered = True
+        self.laser_powered = True
         self._pan_target = 120.0
         self._tilt_target = 70.0
         self._saved_bounds: dict[str, float] = {}
@@ -624,35 +762,117 @@ class _PreviewState:
                         self.laser_on = True
             time.sleep(0.05)
 
-    def _servo(self, pin: int, deg: float, min_deg: float, max_deg: float) -> dict:
-        deg = max(min_deg, min(max_deg, deg))
-        pulse = 500 + (deg / 180.0) * 2000
-        duty = pulse / 20000.0
-        return {
-            "driver": "gpio",
-            "pin": pin,
+    @staticmethod
+    def _deg_to_pulse(deg: float) -> int:
+        return int(round(500 + (deg / 180.0) * 2000))
+
+    def _pwm_axis(
+        self,
+        channel: int,
+        deg: float,
+        pulse_us: int,
+        powered: bool,
+        min_deg: float,
+        max_deg: float,
+        *,
+        laser: bool = False,
+    ) -> dict:
+        period = 20000
+        pulse = 0 if not powered else int(pulse_us)
+        duty = (pulse / period) if (powered and period) else 0.0
+        out = {
+            "driver": "pca9685",
+            "pin": channel,
+            "channel": channel,
+            "label": f"PWM{channel}",
+            "i2c_addr": 0x40,
             "deg": round(deg, 2),
-            "pulse_us": int(round(pulse)),
+            "pulse_us": pulse,
             "freq_hz": 50,
+            "period_us": period,
             "duty": round(duty, 4),
+            "powered": powered,
+            "min_pulse_us": 0 if laser else 500,
+            "max_pulse_us": period if laser else 2500,
             "min_deg": min_deg,
             "max_deg": max_deg,
         }
+        if laser:
+            out["on"] = powered and pulse > 0
+            out["gpio"] = 1 if out["on"] else 0
+            out["active_high"] = True
+        return out
+
+    def set_axis_pulse(self, axis: str, pulse_us: float) -> int:
+        axis = (axis or "").lower()
+        pulse = int(pulse_us)
+        with self._lock:
+            self.running = False
+            if axis == "pan":
+                if pulse <= 0:
+                    self.pan_powered = False
+                    return 0
+                self.pan_powered = True
+                self.pan_pulse_us = max(500, min(2500, pulse))
+                self.pan_deg = (self.pan_pulse_us - 500) / 2000 * 180
+                return self.pan_pulse_us
+            if axis == "tilt":
+                if pulse <= 0:
+                    self.tilt_powered = False
+                    return 0
+                self.tilt_powered = True
+                self.tilt_pulse_us = max(500, min(2500, pulse))
+                self.tilt_deg = (self.tilt_pulse_us - 500) / 2000 * 180
+                return self.tilt_pulse_us
+            if axis == "laser":
+                if pulse <= 0:
+                    self.laser_powered = False
+                    self.laser_on = False
+                    return 0
+                self.laser_powered = True
+                self.laser_pulse_us = max(0, min(20000, pulse))
+                self.laser_on = True
+                return self.laser_pulse_us
+        raise ValueError("axis")
+
+    def release_axis(self, axis: str) -> None:
+        self.set_axis_pulse(axis, 0)
 
     def status(self) -> dict:
         with self._lock:
             eff = self._effective()
+            if self.running:
+                self.pan_pulse_us = self._deg_to_pulse(self.pan_deg)
+                self.tilt_pulse_us = self._deg_to_pulse(self.tilt_deg)
             return {
                 "running": self.running,
-                "servo_backend": "gpio",
-                "pan": self._servo(0, self.pan_deg, eff["pan_min"], eff["pan_max"]),
-                "tilt": self._servo(1, self.tilt_deg, eff["tilt_min"], eff["tilt_max"]),
-                "laser": {
-                    "pin": 2,
-                    "on": self.laser_on,
-                    "gpio": 1 if self.laser_on else 0,
-                    "active_high": True,
-                },
+                "servo_backend": "pca9685",
+                "pwm_period_us": 20000,
+                "pan": self._pwm_axis(
+                    1,
+                    self.pan_deg,
+                    self.pan_pulse_us,
+                    self.pan_powered,
+                    eff["pan_min"],
+                    eff["pan_max"],
+                ),
+                "tilt": self._pwm_axis(
+                    2,
+                    self.tilt_deg,
+                    self.tilt_pulse_us,
+                    self.tilt_powered,
+                    eff["tilt_min"],
+                    eff["tilt_max"],
+                ),
+                "laser": self._pwm_axis(
+                    0,
+                    0.0,
+                    self.laser_pulse_us,
+                    self.laser_powered,
+                    0.0,
+                    180.0,
+                    laser=True,
+                ),
                 "bounds": self._bounds_payload(),
             }
 
@@ -665,6 +885,9 @@ class _PreviewState:
         with self._lock:
             self.running = False
             self.laser_on = False
+            self.pan_powered = False
+            self.tilt_powered = False
+            self.laser_powered = False
             eff = self._effective()
             mid_pan = (eff["pan_min"] + eff["pan_max"]) / 2
             mid_tilt = (eff["tilt_min"] + eff["tilt_max"]) / 2
@@ -745,6 +968,28 @@ def cmd_preview(_: argparse.Namespace) -> None:
                 state.reset_bounds()
                 self._json_response({"ok": True, "bounds": state.status()["bounds"]})
                 return
+            if self.path.startswith("/api/pwm/release"):
+                data = self._read_json_body()
+                try:
+                    state.release_axis(str(data.get("axis", "")))
+                except ValueError:
+                    self._json_response({"ok": False, "error": "axis"}, code=400)
+                    return
+                self._json_response({"ok": True, "status": state.status()})
+                return
+            if self.path.startswith("/api/pwm"):
+                data = self._read_json_body()
+                try:
+                    pulse = state.set_axis_pulse(
+                        str(data.get("axis", "")), float(data.get("pulse_us", 0))
+                    )
+                except (ValueError, TypeError):
+                    self._json_response({"ok": False, "error": "bad json"}, code=400)
+                    return
+                self._json_response(
+                    {"ok": True, "pulse_us": pulse, "status": state.status()}
+                )
+                return
             if self.path.startswith("/start"):
                 state.start()
             elif self.path.startswith("/stop"):
@@ -786,7 +1031,7 @@ def cmd_help(_: argparse.Namespace) -> None:
     print("  make bootloader   Put the Pico into UF2 bootloader mode")
     print("  make repl         Open the MicroPython REPL")
     print("  make ls           List files on the Pico")
-    print("  make info         Show detected host Python / PORT")
+    print("  make info         Host setup + live Pico IP over USB (updates .pico_ip)")
     print("  make preview      Local UI + simulated realtime PWM/GPIO")
     print("  make clean        Remove host bytecode caches")
     print()

@@ -52,8 +52,9 @@ class GpioServo:
         self._freq = freq
         self._deg = (min_deg + max_deg) / 2
         self._pulse_us = float(config.SERVO_CENTER_US)
-        self._pwm = PWM(Pin(self.pin))
-        self._pwm.freq(freq)
+        self._powered = False
+        self._pwm = None
+        self.attach()
         self.write(self._deg)
 
     def read(self):
@@ -66,7 +67,37 @@ class GpioServo:
         span = self._max_deg - self._min_deg
         return self._min_us + (value - self._min_deg) * (self._max_us - self._min_us) / span
 
+    def _us_to_deg(self, pulse_us):
+        span = self._max_us - self._min_us
+        if not span:
+            return self._deg
+        return self._min_deg + (float(pulse_us) - self._min_us) * (self._max_deg - self._min_deg) / span
+
+    def attach(self):
+        if self._pwm is not None:
+            self._powered = True
+            return
+        self._pwm = PWM(Pin(self.pin))
+        self._pwm.freq(self._freq)
+        self._powered = True
+
+    def release(self):
+        if self._pwm is not None:
+            self._pwm.deinit()
+            self._pwm = None
+        self._powered = False
+        self._pulse_us = 0.0
+
+    def set_pulse_us(self, pulse_us):
+        self.attach()
+        pulse_us = max(self._min_us, min(self._max_us, int(pulse_us)))
+        self._pulse_us = float(pulse_us)
+        self._deg = self._us_to_deg(self._pulse_us)
+        self._pwm.duty_ns(int(pulse_us * 1000))
+        return self._pulse_us
+
     def write(self, value):
+        self.attach()
         value = max(self._min_deg, min(self._max_deg, float(value)))
         self._deg = value
         us = self._deg_to_us(value)
@@ -85,22 +116,26 @@ class GpioServo:
 
     def status(self):
         period_us = 1_000_000.0 / self._freq
-        duty = self._pulse_us / period_us if period_us else 0.0
+        duty = self._pulse_us / period_us if (period_us and self._powered) else 0.0
         return {
             "driver": self.driver,
             "pin": self.pin,
             "channel": None,
             "label": "GP%d" % self.pin,
             "deg": round(self._deg, 2),
-            "pulse_us": int(round(self._pulse_us)),
+            "pulse_us": int(round(self._pulse_us)) if self._powered else 0,
             "freq_hz": self._freq,
+            "period_us": int(period_us),
             "duty": round(duty, 4),
+            "powered": self._powered,
+            "min_pulse_us": int(self._min_us),
+            "max_pulse_us": int(self._max_us),
             "min_deg": self._min_deg,
             "max_deg": self._max_deg,
         }
 
     def deinit(self):
-        self._pwm.deinit()
+        self.release()
 
 
 class Pca9685Servo:
@@ -124,6 +159,8 @@ class Pca9685Servo:
         self._freq = freq
         self._deg = (min_deg + max_deg) / 2
         self._pulse_us = float(config.SERVO_CENTER_US)
+        self._powered = False
+        self.attach()
         self.write(self._deg)
 
     def read(self):
@@ -132,11 +169,36 @@ class Pca9685Servo:
     def pulse_us(self):
         return self._pulse_us
 
+    def attach(self):
+        self._powered = True
+
+    def release(self):
+        self._board.release_channel(self.channel)
+        self._powered = False
+        self._pulse_us = 0.0
+
     def _deg_to_us(self, value):
         span = self._max_deg - self._min_deg
         return self._min_us + (value - self._min_deg) * (self._max_us - self._min_us) / span
 
+    def _us_to_deg(self, pulse_us):
+        span = self._max_us - self._min_us
+        if not span:
+            return self._deg
+        return self._min_deg + (float(pulse_us) - self._min_us) * (self._max_deg - self._min_deg) / span
+
+    def set_pulse_us(self, pulse_us):
+        if not self._powered:
+            self.attach()
+        pulse_us = max(self._min_us, min(self._max_us, int(pulse_us)))
+        self._pulse_us = float(pulse_us)
+        self._deg = self._us_to_deg(self._pulse_us)
+        self._board.set_pulse_us(self.channel, pulse_us)
+        return self._pulse_us
+
     def write(self, value):
+        if not self._powered:
+            self.attach()
         value = max(self._min_deg, min(self._max_deg, float(value)))
         self._deg = value
         us = self._deg_to_us(value)
@@ -155,7 +217,7 @@ class Pca9685Servo:
 
     def status(self):
         period_us = float(self._board.period_us)
-        duty = self._pulse_us / period_us if period_us else 0.0
+        duty = self._pulse_us / period_us if (period_us and self._powered) else 0.0
         return {
             "driver": self.driver,
             "pin": self.channel,
@@ -163,15 +225,19 @@ class Pca9685Servo:
             "label": "PWM%d" % self.channel,
             "i2c_addr": self._board.address,
             "deg": round(self._deg, 2),
-            "pulse_us": int(round(self._pulse_us)),
+            "pulse_us": int(round(self._pulse_us)) if self._powered else 0,
             "freq_hz": self._board.freq_hz,
+            "period_us": int(self._board.period_us),
             "duty": round(duty, 4),
+            "powered": self._powered,
+            "min_pulse_us": int(self._min_us),
+            "max_pulse_us": int(self._max_us),
             "min_deg": self._min_deg,
             "max_deg": self._max_deg,
         }
 
     def deinit(self):
-        pass
+        self.release()
 
 
 def create_servo(output, **kwargs):

@@ -63,8 +63,15 @@ class PCA9685:
 
     def set_pulse_us(self, channel, pulse_us):
         pulse_us = max(0, min(int(pulse_us), self._period_us))
+        if pulse_us >= self._period_us:
+            self.set_pwm(channel, 0, 4096)
+            return
         ticks = int(pulse_us * 4096 / self._period_us)
         self.set_pwm(channel, 0, ticks)
+
+    def release_channel(self, channel):
+        """PWM off — lets the servo go limp (no holding torque)."""
+        self.set_pwm(int(channel), 0, 0)
 
     @property
     def freq_hz(self):

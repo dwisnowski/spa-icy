@@ -46,6 +46,7 @@ make setup
 Day-to-day after that:
 
 ```bash
+make info            # live Pico IP over USB (also cached in .pico_ip)
 make status
 make deploy
 

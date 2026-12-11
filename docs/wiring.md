@@ -148,6 +148,21 @@ Many boards expose **GND**, **5 V**, and a **signal** pin. If yours switches on 
 
 Firmware assumes **active-high** enable on **GP2** (`laser.py`).
 
+### PCA9685 PWM0 — digital on/off (`LASER_SWITCH_MODE = "digital"`)
+
+The **V+** pin on each channel screw terminal is the **same 5 V feed** as the driver board — it does **not** switch off in software. The **PWM / SIG** pin is what the chip toggles.
+
+For a bright laser that needs real supply current (not dimming through a 50 Hz PWM signal wire):
+
+1. **Laser (+)** → channel **V+** on **PWM0** (or the board’s main **V+** bus).
+2. **Laser (−)** → **drain** of a **logic-level N-MOSFET** (e.g. 2N7000, IRLZ44N).
+3. MOSFET **source** → **GND**.
+4. **PWM0 SIG** → MOSFET **gate** through **100 Ω–1 kΩ** (optional 100 kΩ gate→GND bleed).
+
+Set `LASER_BACKEND = "pca9685"`, `LASER_CHANNEL = 0`, and `LASER_SWITCH_MODE = "digital"` in `src/config.py`. Firmware drives **full on** vs **release** (output off) — no dimming.
+
+Do **not** put the laser diode directly across V+ and SIG without a transistor; the PCA9685 channel cannot source enough current for most modules.
+
 ### Option B — Salvage a pointer pen
 
 Pen guts usually include a laser diode and some resistor/driver inside the button circuit.

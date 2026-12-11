@@ -33,15 +33,20 @@ def main():
     print("spa-icy ready")
     backend = (config.SERVO_BACKEND or "gpio").lower()
     if backend == "pca9685":
+        laser_out = (
+            "PWM%d" % config.LASER_CHANNEL
+            if (getattr(config, "LASER_BACKEND", "gpio") or "gpio").lower() == "pca9685"
+            else "GP%d" % config.LASER_PIN
+        )
         print(
-            "servos: PCA9685 @ 0x%02X I2C GP%d/GP%d  pan PWM%d  tilt PWM%d  laser GP%d"
+            "servos: PCA9685 @ 0x%02X I2C GP%d/GP%d  pan PWM%d  tilt PWM%d  laser %s"
             % (
                 config.PCA9685_I2C_ADDR,
                 config.PCA9685_SDA_PIN,
                 config.PCA9685_SCL_PIN,
                 config.PAN_CHANNEL,
                 config.TILT_CHANNEL,
-                config.LASER_PIN,
+                laser_out,
             )
         )
     else:
@@ -73,11 +78,12 @@ def main():
                         server = _start_server(toy)
 
                 if server:
-                    server.poll()
+                    for _ in range(3):
+                        server.poll()
                 if toy.running:
                     toy.tick()
                 else:
-                    time.sleep_ms(50)
+                    time.sleep_ms(20)
             except Exception as exc:
                 sys.print_exception(exc)
                 time.sleep_ms(200)
